@@ -250,6 +250,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         prefConfig = PreferenceConfiguration.readPreferences(this);
         tombstonePrefs = Game.this.getSharedPreferences("DecoderTombstone", 0);
 
+        String displayMode = Game.this.getIntent().getStringExtra(EXTRA_DISPLAY_MODE);
+        boolean isPortrait = getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+        int[] resolvedDims = resolveOrientationDimensions(prefConfig.width, prefConfig.height, isPortrait, displayMode);
+        prefConfig.width = resolvedDims[0];
+        prefConfig.height = resolvedDims[1];
+
         // Enter landscape unless we're on a square screen
         setPreferredOrientationForCurrentDisplay();
 
@@ -348,7 +354,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         String uniqueId = Game.this.getIntent().getStringExtra(EXTRA_UNIQUEID);
         boolean appSupportsHdr = Game.this.getIntent().getBooleanExtra(EXTRA_APP_HDR, false);
         byte[] derCertData = Game.this.getIntent().getByteArrayExtra(EXTRA_SERVER_CERT);
-        String displayMode = Game.this.getIntent().getStringExtra(EXTRA_DISPLAY_MODE);
         String targetSessionId = Game.this.getIntent().getStringExtra(EXTRA_TARGET_SESSION_ID);
 
         app = new NvApp(appName != null ? appName : "app", appId, appSupportsHdr);
@@ -568,6 +573,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // The connection will be started when the surface gets created
         streamView.getHolder().addCallback(this);
+    }
+
+    /**
+     * Resolves stream dimensions for the current device orientation.
+     * In portrait mode for non-mirror_pc display modes, swaps landscape dimensions
+     * so the stream and activity orientation match portrait.
+     */
+    public static int[] resolveOrientationDimensions(int width, int height, boolean isPortrait, String displayMode) {
+        if (!"mirror_pc".equals(displayMode) && isPortrait && width > height) {
+            return new int[]{height, width};
+        }
+        return new int[]{width, height};
     }
 
     public static int getPreferredOrientation(boolean squarishScreen, boolean onscreenController, int streamWidth, int streamHeight) {

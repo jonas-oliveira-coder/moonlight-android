@@ -89,4 +89,23 @@ public class DisplayModeConfigTest {
                 Game.getPreferredOrientation(false, false, 1080, 1080)
         );
     }
+
+    @Test
+    public void resolveOrientationDimensions_swapsInPortraitExceptMirrorPc() {
+        int[] extendPortrait = Game.resolveOrientationDimensions(1280, 800, true, "extend_virtual");
+        assertEquals(800, extendPortrait[0]);
+        assertEquals(1280, extendPortrait[1]);
+
+        int[] deviceOnlyPortrait = Game.resolveOrientationDimensions(1280, 800, true, "device_only");
+        assertEquals(800, deviceOnlyPortrait[0]);
+        assertEquals(1280, deviceOnlyPortrait[1]);
+
+        int[] mirrorPortrait = Game.resolveOrientationDimensions(1280, 800, true, "mirror_pc");
+        assertEquals(1280, mirrorPortrait[0]);
+        assertEquals(800, mirrorPortrait[1]);
+
+        int[] extendLandscape = Game.resolveOrientationDimensions(1280, 800, false, "extend_virtual");
+        assertEquals(1280, extendLandscape[0]);
+        assertEquals(800, extendLandscape[1]);
+    }
 }
