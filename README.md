@@ -12,6 +12,15 @@ Moonlight also has a [PC client](https://github.com/moonlight-stream/moonlight-q
 
 You can follow development on our [Discord server](https://moonlight-stream.org/discord) and help translate Moonlight into your language on [Weblate](https://hosted.weblate.org/projects/moonlight/moonlight-android/).
 
+## Custom Fork Features
+
+This fork adds multi-monitor session management, portrait/touch improvements, and direct USB streaming support for pairing with the custom Sunshine host:
+
+- **Session & Display Mode Picker:** When launching an app, choose between joining an active host session (`join_session`) or creating a new monitor (`mirror_pc`, `extend_virtual`, or `device_only` with the tablet/phone as the primary screen).
+- **Native Multi-Touch & Dynamic Orientation:** Defaults `touchscreenTrackpad` to `false` for direct multi-touch input (`trySendTouchEvent`) and automatically adapts stream dimensions and Activity orientation to portrait when held vertically in virtual display modes.
+- **Hybrid USB Connection (USB Tethering + ADB Tunnel):** Prioritizes direct UDP over active USB Tethering interfaces, or automatically connects via `127.0.0.1` ADB reverse tunnel (`PC via Cabo USB`) with a local UDP↔TCP bridge (`48015`) while preserving saved manual/LAN addresses.
+- **Automated Builds:** Download the latest APK from [GitHub Actions](https://github.com/jonas-oliveira-coder/moonlight-android/actions) or [Releases](https://github.com/jonas-oliveira-coder/moonlight-android/releases).
+
 ## Downloads
 * [Google Play Store](https://play.google.com/store/apps/details?id=com.limelight)
 * [Amazon App Store](https://www.amazon.com/gp/product/B00JK4MFN2)
