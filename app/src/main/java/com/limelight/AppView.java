@@ -381,6 +381,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
         inForeground = true;
         if (managerBinder != null && computer != null) {
+            if (computer.activeSessions != null) {
+                computer.activeSessions.clear();
+            }
             managerBinder.invalidateStateForComputer(computer.uuid);
         }
         startComputerUpdates();
