@@ -24,14 +24,13 @@ jobs:
           distribution: 'temurin'
           cache: 'gradle'
 
-      - name: Install Android NDK 29.0.14206865 & SDK 37
+      - name: Accept Android SDK Licenses
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then
             SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager -type f | head -n 1)
           fi
           yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDKMANAGER" "platforms;android-37" "ndk;29.0.14206865"
 
       - name: Run Unit Tests & Assemble NonRoot Debug APK
         run: ./gradlew testNonRootDebugUnitTest assembleNonRootDebug
