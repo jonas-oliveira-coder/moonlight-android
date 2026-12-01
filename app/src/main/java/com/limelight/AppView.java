@@ -65,6 +65,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private HashSet<Integer> hiddenAppIds = new HashSet<>();
 
     private final static int START_OR_RESUME_ID = 1;
+    private final static int START_NEW_SESSION_ID = 99;
     private final static int QUIT_ID = 2;
     private final static int START_WITH_QUIT = 4;
     private final static int VIEW_DETAILS_ID = 5;
@@ -400,6 +401,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         if (lastRunningAppId != 0) {
             if (lastRunningAppId == selectedApp.app.getAppId()) {
                 menu.add(Menu.NONE, START_OR_RESUME_ID, 1, getResources().getString(R.string.applist_menu_resume));
+                menu.add(Menu.NONE, START_NEW_SESSION_ID, 2, "Iniciar Nova Sessão");
                 menu.add(Menu.NONE, QUIT_ID, 2, getResources().getString(R.string.applist_menu_quit));
             }
             else {
@@ -451,6 +453,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 return true;
 
             case START_OR_RESUME_ID:
+            case START_NEW_SESSION_ID:
                 // Resume is the same as start for us
                 ServerHelper.doStart(AppView.this, app.app, computer, managerBinder);
                 return true;
