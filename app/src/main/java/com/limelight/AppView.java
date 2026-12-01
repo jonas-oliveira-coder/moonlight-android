@@ -380,6 +380,9 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         UiHelper.showDecoderCrashDialog(this);
 
         inForeground = true;
+        if (managerBinder != null && computer != null) {
+            managerBinder.invalidateStateForComputer(computer.uuid);
+        }
         startComputerUpdates();
     }
 

@@ -326,7 +326,10 @@ public class NvConnection {
                     return quitAndLaunch(h, context);
                 }
             } catch (HostHttpResponseException e) {
-                if (e.getErrorCode() == 470) {
+                if (handleJoinSessionNotFound(e, context)) {
+                    return false;
+                }
+                else if (e.getErrorCode() == 470) {
                     // This is the error you get when you try to resume a session that's not yours.
                     // Because this is fairly common, we'll display a more detailed message.
                     context.connListener.displayMessage("This session wasn't started by this device," +
@@ -373,12 +376,27 @@ public class NvConnection {
         return launchNotRunningApp(h, context);
     }
     
+    private boolean handleJoinSessionNotFound(HostHttpResponseException e, ConnectionContext context) {
+        if (e.getErrorCode() == 404 && "join_session".equals(context.streamConfig.getDisplayMode())) {
+            context.connListener.displayMessage("A sessão selecionada não está mais ativa. Tente iniciar um novo monitor.");
+            return true;
+        }
+        return false;
+    }
+
     private boolean launchNotRunningApp(NvHTTP h, ConnectionContext context)
             throws IOException, XmlPullParserException {
         // Launch the app since it's not running
-        if (!h.launchApp(context, "launch", context.streamConfig.getApp().getAppId(), context.negotiatedHdr)) {
-            context.connListener.displayMessage("Failed to launch application");
-            return false;
+        try {
+            if (!h.launchApp(context, "launch", context.streamConfig.getApp().getAppId(), context.negotiatedHdr)) {
+                context.connListener.displayMessage("Failed to launch application");
+                return false;
+            }
+        } catch (HostHttpResponseException e) {
+            if (handleJoinSessionNotFound(e, context)) {
+                return false;
+            }
+            throw e;
         }
         
         LimeLog.info("Launched new game session");
