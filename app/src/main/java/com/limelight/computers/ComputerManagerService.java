@@ -65,6 +65,7 @@ public class ComputerManagerService extends Service {
     private final Lock defaultNetworkLock = new ReentrantLock();
 
     private ConnectivityManager.NetworkCallback networkCallback;
+    private UsbTunnelManager usbTunnelManager;
 
     private DiscoveryService.DiscoveryBinder discoveryBinder;
     private final ServiceConnection discoveryServiceConnection = new ServiceConnection() {
@@ -204,6 +205,11 @@ public class ComputerManagerService extends Service {
             // Start mDNS autodiscovery too
             discoveryBinder.startDiscovery(MDNS_QUERY_PERIOD_MS);
 
+            // Start hybrid USB tethering / ADB tunnel monitor
+            if (usbTunnelManager != null) {
+                usbTunnelManager.start();
+            }
+
             synchronized (pollingTuples) {
                 for (PollingTuple tuple : pollingTuples) {
                     // Enforce the poll data TTL
@@ -310,6 +316,10 @@ public class ComputerManagerService extends Service {
         if (discoveryBinder != null) {
             // Stop mDNS autodiscovery
             discoveryBinder.stopDiscovery();
+        }
+
+        if (usbTunnelManager != null) {
+            usbTunnelManager.stop();
         }
 
         // Stop polling
@@ -706,6 +716,12 @@ public class ComputerManagerService extends Service {
 
         if (polledDetails != null) {
             details.update(polledDetails);
+            if (usbTunnelManager != null &&
+                    usbTunnelManager.getActiveMode() == UsbTunnelManager.TransportMode.ADB_TUNNEL &&
+                    details.activeAddress != null &&
+                    UsbTunnelManager.LOOPBACK_HOST.equals(details.activeAddress.address)) {
+                details.name = UsbTunnelManager.USB_HOST_DISPLAY_NAME;
+            }
             return true;
         }
         else {
@@ -771,10 +787,48 @@ public class ComputerManagerService extends Service {
             ConnectivityManager connMgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             connMgr.registerDefaultNetworkCallback(networkCallback);
         }
+
+        usbTunnelManager = new UsbTunnelManager(new UsbTunnelManager.UsbHostListener() {
+            @Override
+            public void onUsbHostAvailable(String displayName, String host, int port, UsbTunnelManager.TransportMode mode) {
+                if (mode != UsbTunnelManager.TransportMode.ADB_TUNNEL) {
+                    return;
+                }
+                ComputerDetails details = new ComputerDetails();
+                details.name = displayName;
+                details.localAddress = new ComputerDetails.AddressTuple(host, port);
+                details.manualAddress = new ComputerDetails.AddressTuple(host, port);
+                try {
+                    if (addComputerBlocking(details)) {
+                        synchronized (pollingTuples) {
+                            for (PollingTuple tuple : pollingTuples) {
+                                if (details.uuid != null && details.uuid.equals(tuple.computer.uuid)) {
+                                    tuple.computer.name = displayName;
+                                    if (listener != null) {
+                                        listener.notifyComputerUpdated(tuple.computer);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+
+            @Override
+            public void onUsbHostUnavailable() {
+                // Polling threads handle marking unreachable hosts offline
+            }
+        });
     }
 
     @Override
     public void onDestroy() {
+        if (usbTunnelManager != null) {
+            usbTunnelManager.stop();
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             ConnectivityManager connMgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
             connMgr.unregisterNetworkCallback(networkCallback);
