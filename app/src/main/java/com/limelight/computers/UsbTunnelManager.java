@@ -1,5 +1,12 @@
 package com.limelight.computers;
 
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.RouteInfo;
+import android.os.Build;
+
 import com.limelight.LimeLog;
 
 import java.io.DataInputStream;
@@ -15,11 +22,17 @@ import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.SocketAddress;
 import java.net.SocketException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Manages hybrid USB connectivity:
@@ -65,6 +78,11 @@ public class UsbTunnelManager {
         void onUsbHostUnavailable();
     }
 
+    private static final long STREAM_LAUNCH_GRACE_NS = TimeUnit.SECONDS.toNanos(5);
+    private static final AtomicInteger streamLeaseCount = new AtomicInteger(0);
+    private static volatile long streamLaunchingUntilNs = 0L;
+
+    private final Context context;
     private final UsbHostListener listener;
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final AtomicBoolean bridgeActive = new AtomicBoolean(false);
@@ -79,7 +97,39 @@ public class UsbTunnelManager {
     private Socket bridgeTcpSocket;
 
     public UsbTunnelManager(UsbHostListener listener) {
+        this(null, listener);
+    }
+
+    public UsbTunnelManager(Context context, UsbHostListener listener) {
+        this.context = context != null ? context.getApplicationContext() : null;
         this.listener = listener;
+    }
+
+    public static void markStreamLaunching() {
+        streamLaunchingUntilNs = System.nanoTime() + STREAM_LAUNCH_GRACE_NS;
+    }
+
+    public static void acquireStreamLease() {
+        streamLeaseCount.incrementAndGet();
+        streamLaunchingUntilNs = 0L;
+    }
+
+    public static void releaseStreamLease() {
+        int prev;
+        do {
+            prev = streamLeaseCount.get();
+            if (prev <= 0) {
+                return;
+            }
+        } while (!streamLeaseCount.compareAndSet(prev, prev - 1));
+    }
+
+    public static boolean hasActiveStreamOrLaunchLease() {
+        if (streamLeaseCount.get() > 0) {
+            return true;
+        }
+        long until = streamLaunchingUntilNs;
+        return until != 0L && (until - System.nanoTime()) > 0L;
     }
 
     public static byte[] encodeUdpFrame(int channelId, byte[] payload, int offset, int length) {
@@ -151,6 +201,49 @@ public class UsbTunnelManager {
         }
     }
 
+    private String resolveUsbTetheringHost(String ifaceName) {
+        if (context == null || ifaceName == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return null;
+        }
+        ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (cm == null) {
+            return null;
+        }
+        Set<String> candidates = new LinkedHashSet<>();
+        Network[] networks = cm.getAllNetworks();
+        if (networks != null) {
+            for (Network network : networks) {
+                LinkProperties lp = cm.getLinkProperties(network);
+                if (lp == null || !ifaceName.equals(lp.getInterfaceName())) {
+                    continue;
+                }
+                for (RouteInfo route : lp.getRoutes()) {
+                    if (route.hasGateway() && route.getGateway() instanceof Inet4Address) {
+                        String gw = route.getGateway().getHostAddress();
+                        if (gw != null && !gw.startsWith("127.")) {
+                            candidates.add(gw);
+                        }
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    InetAddress dhcp = lp.getDhcpServerAddress();
+                    if (dhcp instanceof Inet4Address) {
+                        String addr = dhcp.getHostAddress();
+                        if (addr != null && !addr.startsWith("127.")) {
+                            candidates.add(addr);
+                        }
+                    }
+                }
+            }
+        }
+        for (String candidate : candidates) {
+            if (probeTcpEndpoint(candidate, HTTP_PORT, PROBE_TIMEOUT_MS)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
     public void start() {
         if (!running.compareAndSet(false, true)) {
             return;
@@ -182,21 +275,24 @@ public class UsbTunnelManager {
 
     private void monitorLoop() {
         TransportMode previousMode = TransportMode.NONE;
+        String previousHost = null;
         while (running.get() && !Thread.currentThread().isInterrupted()) {
             try {
                 String tetheringIface = findActiveUsbTetheringInterface();
-                if (tetheringIface != null) {
+                String tetheringHost = tetheringIface != null ? resolveUsbTetheringHost(tetheringIface) : null;
+                if (tetheringHost != null) {
                     // Direct UDP via USB Tethering takes precedence over ADB TCP bridge
                     if (bridgeActive.get()) {
                         stopBridge();
                     }
                     activeMode = TransportMode.USB_TETHERING;
-                    if (previousMode != TransportMode.USB_TETHERING) {
-                        LimeLog.info("USB Tethering active on interface " + tetheringIface + "; using direct UDP");
+                    if (previousMode != TransportMode.USB_TETHERING || !tetheringHost.equals(previousHost)) {
+                        LimeLog.info("USB Tethering active on interface " + tetheringIface + " (host " + tetheringHost + "); using direct UDP");
                         boolean registered = listener == null ||
-                                listener.onUsbHostAvailable(USB_HOST_DISPLAY_NAME, LOOPBACK_HOST, HTTP_PORT, TransportMode.USB_TETHERING);
+                                listener.onUsbHostAvailable(USB_HOST_DISPLAY_NAME, tetheringHost, HTTP_PORT, TransportMode.USB_TETHERING);
                         if (registered) {
                             previousMode = TransportMode.USB_TETHERING;
+                            previousHost = tetheringHost;
                         }
                     }
                 } else if (probeTcpEndpoint(LOOPBACK_HOST, HTTP_PORT, PROBE_TIMEOUT_MS)) {
@@ -204,12 +300,13 @@ public class UsbTunnelManager {
                         startBridge();
                     }
                     activeMode = TransportMode.ADB_TUNNEL;
-                    if (previousMode != TransportMode.ADB_TUNNEL) {
+                    if (previousMode != TransportMode.ADB_TUNNEL || !LOOPBACK_HOST.equals(previousHost)) {
                         LimeLog.info("ADB reverse tunnel detected on 127.0.0.1:" + HTTP_PORT);
                         boolean registered = listener == null ||
                                 listener.onUsbHostAvailable(USB_HOST_DISPLAY_NAME, LOOPBACK_HOST, HTTP_PORT, TransportMode.ADB_TUNNEL);
                         if (registered) {
                             previousMode = TransportMode.ADB_TUNNEL;
+                            previousHost = LOOPBACK_HOST;
                         }
                     }
                 } else {
@@ -219,6 +316,7 @@ public class UsbTunnelManager {
                     activeMode = TransportMode.NONE;
                     if (previousMode != TransportMode.NONE) {
                         previousMode = TransportMode.NONE;
+                        previousHost = null;
                         if (listener != null) {
                             listener.onUsbHostUnavailable();
                         }

@@ -1,5 +1,7 @@
 package com.limelight;
 
+import android.content.pm.ActivityInfo;
+
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvHTTP;
@@ -66,5 +68,25 @@ public class DisplayModeConfigTest {
         assertFalse(NvConnection.shouldLaunchNewSession("join_session"));
         assertFalse(NvConnection.shouldLaunchNewSession(""));
         assertFalse(NvConnection.shouldLaunchNewSession(null));
+    }
+
+    @Test
+    public void getPreferredOrientation_allowsPortraitForPortraitStreams() {
+        assertEquals(
+                ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT,
+                Game.getPreferredOrientation(false, false, 1080, 2400)
+        );
+        assertEquals(
+                ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT,
+                Game.getPreferredOrientation(true, true, 1080, 2400)
+        );
+        assertEquals(
+                ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE,
+                Game.getPreferredOrientation(false, false, 1920, 1080)
+        );
+        assertEquals(
+                ActivityInfo.SCREEN_ORIENTATION_FULL_USER,
+                Game.getPreferredOrientation(false, false, 1080, 1080)
+        );
     }
 }

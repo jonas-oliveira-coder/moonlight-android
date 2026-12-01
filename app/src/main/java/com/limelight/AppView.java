@@ -652,18 +652,15 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     }
 
     private void startAppOrPromptSession(final NvApp app) {
-        if (hasActiveSessions()) {
-            showSessionOrModeDialog(app);
-        } else {
-            ServerHelper.doStart(AppView.this, app, computer, managerBinder);
-        }
+        showSessionOrModeDialog(app);
     }
 
     private void showSessionOrModeDialog(final NvApp app) {
         final List<String> labels = new ArrayList<>();
         final List<Runnable> actions = new ArrayList<>();
 
-        for (final ComputerDetails.ActiveSession session : computer.activeSessions) {
+        if (computer != null && computer.activeSessions != null) {
+            for (final ComputerDetails.ActiveSession session : computer.activeSessions) {
             StringBuilder label = new StringBuilder("Conectar em sessão existente: ");
             label.append(!session.clientName.isEmpty() ? session.clientName : ("Sessão #" + session.id));
             if (!session.displayMode.isEmpty() || !session.outputName.isEmpty()) {
@@ -679,13 +676,14 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 }
                 label.append(")");
             }
-            labels.add(label.toString());
-            actions.add(new Runnable() {
-                @Override
-                public void run() {
-                    ServerHelper.doStart(AppView.this, app, computer, managerBinder, "join_session", session.id);
-                }
-            });
+                labels.add(label.toString());
+                actions.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        ServerHelper.doStart(AppView.this, app, computer, managerBinder, "join_session", session.id);
+                    }
+                });
+            }
         }
 
         labels.add("Gerar novo monitor: Apenas minha tela (PC)");

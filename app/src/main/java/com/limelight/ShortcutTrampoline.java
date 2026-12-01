@@ -11,6 +11,7 @@ import android.os.IBinder;
 import com.limelight.computers.ComputerDatabaseManager;
 import com.limelight.computers.ComputerManagerListener;
 import com.limelight.computers.ComputerManagerService;
+import com.limelight.computers.UsbTunnelManager;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -183,6 +184,7 @@ public class ShortcutTrampoline extends Activity {
                                                 }
 
                                                 // Now start the activities
+                                                UsbTunnelManager.markStreamLaunching();
                                                 startActivities(intentStack.toArray(new Intent[]{}));
                                             }
                                             

@@ -276,6 +276,20 @@ public class ComputerManagerService extends Service {
             ComputerManagerService.this.onUnbind(null);
         }
 
+        public void acquireUsbBridgeLease() {
+            UsbTunnelManager.acquireStreamLease();
+            if (usbTunnelManager != null) {
+                usbTunnelManager.start();
+            }
+        }
+
+        public void releaseUsbBridgeLease() {
+            UsbTunnelManager.releaseStreamLease();
+            if (usbTunnelManager != null && !pollingActive && !UsbTunnelManager.hasActiveStreamOrLaunchLease()) {
+                usbTunnelManager.stop();
+            }
+        }
+
         public ApplistPoller createAppListPoller(ComputerDetails computer) {
             return new ApplistPoller(computer);
         }
@@ -318,7 +332,7 @@ public class ComputerManagerService extends Service {
             discoveryBinder.stopDiscovery();
         }
 
-        if (usbTunnelManager != null) {
+        if (usbTunnelManager != null && !UsbTunnelManager.hasActiveStreamOrLaunchLease()) {
             usbTunnelManager.stop();
         }
 
@@ -635,21 +649,35 @@ public class ComputerManagerService extends Service {
     }
 
     private ComputerDetails parallelPollPc(ComputerDetails details) throws InterruptedException {
+        ParallelPollTuple usbInfo = new ParallelPollTuple(details.usbAddress, details);
         ParallelPollTuple localInfo = new ParallelPollTuple(details.localAddress, details);
         ParallelPollTuple manualInfo = new ParallelPollTuple(details.manualAddress, details);
         ParallelPollTuple remoteInfo = new ParallelPollTuple(details.remoteAddress, details);
         ParallelPollTuple ipv6Info = new ParallelPollTuple(details.ipv6Address, details);
 
         // These must be started in order of precedence for the deduplication algorithm
-        // to result in the correct behavior.
+        // to result in the correct behavior. Active USB transport takes highest priority.
         HashSet<ComputerDetails.AddressTuple> uniqueAddresses = new HashSet<>();
+        startParallelPollThread(usbInfo, uniqueAddresses);
         startParallelPollThread(localInfo, uniqueAddresses);
         startParallelPollThread(manualInfo, uniqueAddresses);
         startParallelPollThread(remoteInfo, uniqueAddresses);
         startParallelPollThread(ipv6Info, uniqueAddresses);
 
         try {
-            // Check local first
+            // Check USB first so wired USB wins over Wi-Fi when both are connected
+            synchronized (usbInfo) {
+                while (!usbInfo.complete) {
+                    usbInfo.wait();
+                }
+
+                if (usbInfo.returnedDetails != null) {
+                    usbInfo.returnedDetails.activeAddress = usbInfo.address;
+                    return usbInfo.returnedDetails;
+                }
+            }
+
+            // Check local next
             synchronized (localInfo) {
                 while (!localInfo.complete) {
                     localInfo.wait();
@@ -699,6 +727,7 @@ public class ComputerManagerService extends Service {
         } finally {
             // Stop any further polling if we've found a working address or we've been
             // interrupted by an attempt to stop polling.
+            usbInfo.interrupt();
             localInfo.interrupt();
             manualInfo.interrupt();
             remoteInfo.interrupt();
@@ -710,16 +739,17 @@ public class ComputerManagerService extends Service {
 
     private boolean pollComputer(ComputerDetails details) throws InterruptedException {
         // Poll all addresses in parallel to speed up the process
-        LimeLog.info("Starting parallel poll for "+details.name+" ("+details.localAddress +", "+details.remoteAddress +", "+details.manualAddress+", "+details.ipv6Address+")");
+        LimeLog.info("Starting parallel poll for "+details.name+" ("+details.usbAddress+", "+details.localAddress +", "+details.remoteAddress +", "+details.manualAddress+", "+details.ipv6Address+")");
         ComputerDetails polledDetails = parallelPollPc(details);
         LimeLog.info("Parallel poll for "+details.name+" returned address: "+details.activeAddress);
 
         if (polledDetails != null) {
             details.update(polledDetails);
             if (usbTunnelManager != null &&
-                    usbTunnelManager.getActiveMode() == UsbTunnelManager.TransportMode.ADB_TUNNEL &&
+                    usbTunnelManager.getActiveMode() != UsbTunnelManager.TransportMode.NONE &&
                     details.activeAddress != null &&
-                    UsbTunnelManager.LOOPBACK_HOST.equals(details.activeAddress.address)) {
+                    details.usbAddress != null &&
+                    details.activeAddress.equals(details.usbAddress)) {
                 details.name = UsbTunnelManager.USB_HOST_DISPLAY_NAME;
             }
             return true;
@@ -788,21 +818,23 @@ public class ComputerManagerService extends Service {
             connMgr.registerDefaultNetworkCallback(networkCallback);
         }
 
-        usbTunnelManager = new UsbTunnelManager(new UsbTunnelManager.UsbHostListener() {
+        usbTunnelManager = new UsbTunnelManager(this, new UsbTunnelManager.UsbHostListener() {
             @Override
             public boolean onUsbHostAvailable(String displayName, String host, int port, UsbTunnelManager.TransportMode mode) {
-                if (mode != UsbTunnelManager.TransportMode.ADB_TUNNEL) {
-                    return true;
+                if (mode == UsbTunnelManager.TransportMode.NONE || host == null || host.isEmpty()) {
+                    return false;
                 }
+                ComputerDetails.AddressTuple usbTuple = new ComputerDetails.AddressTuple(host, port);
                 ComputerDetails details = new ComputerDetails();
                 details.name = displayName;
-                details.localAddress = new ComputerDetails.AddressTuple(host, port);
-                details.manualAddress = new ComputerDetails.AddressTuple(host, port);
+                details.usbAddress = usbTuple;
                 try {
                     if (addComputerBlocking(details)) {
                         synchronized (pollingTuples) {
                             for (PollingTuple tuple : pollingTuples) {
                                 if (details.uuid != null && details.uuid.equals(tuple.computer.uuid)) {
+                                    tuple.computer.usbAddress = usbTuple;
+                                    tuple.computer.activeAddress = usbTuple;
                                     tuple.computer.name = displayName;
                                     if (listener != null) {
                                         listener.notifyComputerUpdated(tuple.computer);
@@ -821,7 +853,20 @@ public class ComputerManagerService extends Service {
 
             @Override
             public void onUsbHostUnavailable() {
-                // Polling threads handle marking unreachable hosts offline
+                synchronized (pollingTuples) {
+                    for (PollingTuple tuple : pollingTuples) {
+                        if (tuple.computer.usbAddress != null) {
+                            boolean wasUsingUsb = tuple.computer.usbAddress.equals(tuple.computer.activeAddress);
+                            tuple.computer.usbAddress = null;
+                            if (wasUsingUsb) {
+                                tuple.computer.state = ComputerDetails.State.UNKNOWN;
+                            }
+                            if (listener != null) {
+                                listener.notifyComputerUpdated(tuple.computer);
+                            }
+                        }
+                    }
+                }
             }
         });
     }

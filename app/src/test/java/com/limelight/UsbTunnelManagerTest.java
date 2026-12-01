@@ -1,6 +1,7 @@
 package com.limelight;
 
 import com.limelight.computers.UsbTunnelManager;
+import com.limelight.nvstream.http.ComputerDetails;
 
 import org.junit.Test;
 
@@ -40,5 +41,35 @@ public class UsbTunnelManagerTest {
         assertFalse(UsbTunnelManager.isUsbTetheringInterfaceName("wlan0"));
         assertFalse(UsbTunnelManager.isUsbTetheringInterfaceName("lo"));
         assertFalse(UsbTunnelManager.isUsbTetheringInterfaceName(null));
+    }
+
+    @Test
+    public void streamLeaseAndLaunchGrace_keepBridgeAliveUntilReleased() {
+        assertFalse(UsbTunnelManager.hasActiveStreamOrLaunchLease());
+
+        UsbTunnelManager.markStreamLaunching();
+        assertTrue(UsbTunnelManager.hasActiveStreamOrLaunchLease());
+
+        UsbTunnelManager.acquireStreamLease();
+        assertTrue(UsbTunnelManager.hasActiveStreamOrLaunchLease());
+
+        UsbTunnelManager.releaseStreamLease();
+        assertFalse(UsbTunnelManager.hasActiveStreamOrLaunchLease());
+    }
+
+    @Test
+    public void computerDetailsUpdate_preservesManualAddressWhenUsbAddressSet() {
+        ComputerDetails existing = new ComputerDetails();
+        existing.manualAddress = new ComputerDetails.AddressTuple("192.168.1.50", 47989);
+
+        ComputerDetails usbUpdate = new ComputerDetails();
+        usbUpdate.name = UsbTunnelManager.USB_HOST_DISPLAY_NAME;
+        usbUpdate.usbAddress = new ComputerDetails.AddressTuple("127.0.0.1", 47989);
+
+        existing.update(usbUpdate);
+        assertEquals("192.168.1.50", existing.manualAddress.address);
+        assertEquals(47989, existing.manualAddress.port);
+        assertNotNull(existing.usbAddress);
+        assertEquals("127.0.0.1", existing.usbAddress.address);
     }
 }

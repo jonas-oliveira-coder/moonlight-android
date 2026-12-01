@@ -86,6 +86,7 @@ public class ComputerDetails {
     // Transient attributes
     public State state;
     public AddressTuple activeAddress;
+    public AddressTuple usbAddress;
     public int httpsPort;
     public int externalPort;
     public PairingManager.PairState pairState;
@@ -131,6 +132,9 @@ public class ComputerDetails {
         this.uuid = details.uuid;
         if (details.activeAddress != null) {
             this.activeAddress = details.activeAddress;
+        }
+        if (details.usbAddress != null) {
+            this.usbAddress = details.usbAddress;
         }
         // We can get IPv4 loopback addresses with GS IPv6 Forwarder
         if (details.localAddress != null && !details.localAddress.address.startsWith("127.")) {

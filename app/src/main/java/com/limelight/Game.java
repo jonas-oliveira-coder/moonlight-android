@@ -17,6 +17,8 @@ import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
+import com.limelight.computers.ComputerManagerService;
+import com.limelight.computers.UsbTunnelManager;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
@@ -170,6 +172,27 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     };
 
+    private boolean connectedToComputerManagerService = false;
+    private boolean usbBridgeLeaseAcquired = false;
+    private ComputerManagerService.ComputerManagerBinder computerManagerBinder;
+    private final ServiceConnection computerManagerServiceConnection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName componentName, IBinder iBinder) {
+            computerManagerBinder = (ComputerManagerService.ComputerManagerBinder) iBinder;
+            connectedToComputerManagerService = true;
+            if (!usbBridgeLeaseAcquired) {
+                computerManagerBinder.acquireUsbBridgeLease();
+                usbBridgeLeaseAcquired = true;
+            }
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName componentName) {
+            computerManagerBinder = null;
+            connectedToComputerManagerService = false;
+        }
+    };
+
     public static final String EXTRA_HOST = "Host";
     public static final String EXTRA_PORT = "Port";
     public static final String EXTRA_HTTPS_PORT = "HttpsPort";
@@ -186,6 +209,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // Hold the USB/ADB bridge lease across the AppView/ShortcutTrampoline -> Game transition
+        UsbTunnelManager.acquireStreamLease();
+        usbBridgeLeaseAcquired = true;
+        bindService(new Intent(this, ComputerManagerService.class),
+                computerManagerServiceConnection, Service.BIND_AUTO_CREATE);
 
         UiHelper.setLocale(this);
 
@@ -541,21 +570,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         streamView.getHolder().addCallback(this);
     }
 
-    private void setPreferredOrientationForCurrentDisplay() {
-        Display display = getWindowManager().getDefaultDisplay();
+    public static int getPreferredOrientation(boolean squarishScreen, boolean onscreenController, int streamWidth, int streamHeight) {
+        if (streamHeight > streamWidth) {
+            // Portrait stream should not be forced into landscape
+            return ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT;
+        }
 
-        // For semi-square displays, we use more complex logic to determine which orientation to use (if any)
-        if (PreferenceConfiguration.isSquarishScreen(display)) {
+        if (squarishScreen) {
             int desiredOrientation = Configuration.ORIENTATION_UNDEFINED;
 
             // OSC doesn't properly support portrait displays, so don't use it in portrait mode by default
-            if (prefConfig.onscreenController) {
+            if (onscreenController) {
                 desiredOrientation = Configuration.ORIENTATION_LANDSCAPE;
             }
 
             // For native resolution, we will lock the orientation to the one that matches the specified resolution
-            if (PreferenceConfiguration.isNativeResolution(prefConfig.width, prefConfig.height)) {
-                if (prefConfig.width > prefConfig.height) {
+            if (PreferenceConfiguration.isNativeResolution(streamWidth, streamHeight)) {
+                if (streamWidth > streamHeight) {
                     desiredOrientation = Configuration.ORIENTATION_LANDSCAPE;
                 }
                 else {
@@ -564,20 +595,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             if (desiredOrientation == Configuration.ORIENTATION_LANDSCAPE) {
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
+                return ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
             }
             else if (desiredOrientation == Configuration.ORIENTATION_PORTRAIT) {
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT);
+                return ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT;
             }
             else {
                 // If we don't have a reason to lock to portrait or landscape, allow any orientation
-                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_USER);
+                return ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
             }
         }
-        else {
-            // For regular displays, we always request landscape
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE);
+        else if (streamWidth == streamHeight) {
+            return ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
         }
+        else {
+            // For regular landscape streams, request landscape
+            return ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
+        }
+    }
+
+    private void setPreferredOrientationForCurrentDisplay() {
+        Display display = getWindowManager().getDefaultDisplay();
+        setRequestedOrientation(getPreferredOrientation(
+                PreferenceConfiguration.isSquarishScreen(display),
+                prefConfig.onscreenController,
+                prefConfig.width,
+                prefConfig.height));
     }
 
     @Override
@@ -1060,6 +1103,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (connectedToUsbDriverService) {
             // Unbind from the discovery service
             unbindService(usbDriverServiceConnection);
+        }
+
+        if (usbBridgeLeaseAcquired) {
+            usbBridgeLeaseAcquired = false;
+            if (computerManagerBinder != null) {
+                computerManagerBinder.releaseUsbBridgeLease();
+            } else {
+                UsbTunnelManager.releaseStreamLease();
+            }
+        }
+        if (connectedToComputerManagerService) {
+            connectedToComputerManagerService = false;
+            unbindService(computerManagerServiceConnection);
         }
 
         // Destroy the capture provider
@@ -2041,11 +2097,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // TODO: Re-enable native touch when have a better solution for handling
                 // cancelled touches from Android gestures and 3 finger taps to activate
                 // the software keyboard.
-                /*if (!prefConfig.touchscreenTrackpad && trySendTouchEvent(view, event)) {
+                if (!prefConfig.touchscreenTrackpad && trySendTouchEvent(view, event)) {
                     // If this host supports touch events and absolute touch is enabled,
                     // send it directly as a touch event.
                     return true;
-                }*/
+                }
 
                 TouchContext context = getTouchContext(actionIndex);
                 if (context == null) {
