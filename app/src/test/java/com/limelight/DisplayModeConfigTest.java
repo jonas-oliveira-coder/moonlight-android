@@ -1,10 +1,12 @@
 package com.limelight;
 
+import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvHTTP;
 
 import org.junit.Test;
 
+import java.io.IOException;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
@@ -47,5 +49,22 @@ public class DisplayModeConfigTest {
         String xml = "<root status_code=\"200\"><hostname>PC</hostname></root>";
         List<ComputerDetails.ActiveSession> sessions = NvHTTP.parseActiveSessions(xml);
         assertTrue(sessions.isEmpty());
+    }
+
+    @Test(expected = IOException.class)
+    public void parseActiveSessions_rejectsDoctypeXxe() throws Exception {
+        String xml = "<?xml version=\"1.0\"?><!DOCTYPE root [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]>" +
+                "<root><ActiveSessions><Session id=\"1\" clientName=\"&xxe;\"/></ActiveSessions></root>";
+        NvHTTP.parseActiveSessions(xml);
+    }
+
+    @Test
+    public void shouldLaunchNewSession_checksDisplayMode() {
+        assertTrue(NvConnection.shouldLaunchNewSession("mirror_pc"));
+        assertTrue(NvConnection.shouldLaunchNewSession("extend_virtual"));
+        assertTrue(NvConnection.shouldLaunchNewSession("device_only"));
+        assertFalse(NvConnection.shouldLaunchNewSession("join_session"));
+        assertFalse(NvConnection.shouldLaunchNewSession(""));
+        assertFalse(NvConnection.shouldLaunchNewSession(null));
     }
 }

@@ -219,6 +219,10 @@ public class NvConnection {
         return StreamConfiguration.STREAM_CFG_AUTO;
     }
     
+    public static boolean shouldLaunchNewSession(String displayMode) {
+        return displayMode != null && !displayMode.isEmpty() && !"join_session".equals(displayMode);
+    }
+
     private boolean startApp() throws XmlPullParserException, IOException
     {
         NvHTTP h = new NvHTTP(context.serverAddress, context.httpsPort, uniqueId, context.serverCert, cryptoProvider);
@@ -309,16 +313,15 @@ public class NvConnection {
         
         // If there's a game running, resume it unless a new-monitor displayMode was requested
         if (h.getCurrentGame(serverInfo) != 0) {
-            String displayMode = context.streamConfig.getDisplayMode();
-            boolean wantsNewSession = displayMode != null && !displayMode.isEmpty() && !"join_session".equals(displayMode);
+            if (shouldLaunchNewSession(context.streamConfig.getDisplayMode())) {
+                return launchNotRunningApp(h, context);
+            }
             try {
                 if (h.getCurrentGame(serverInfo) == app.getAppId()) {
                     if (!h.launchApp(context, "resume", app.getAppId(), context.negotiatedHdr)) {
                         context.connListener.displayMessage("Failed to resume existing session");
                         return false;
                     }
-                } else if (wantsNewSession) {
-                    return launchNotRunningApp(h, context);
                 } else {
                     return quitAndLaunch(h, context);
                 }

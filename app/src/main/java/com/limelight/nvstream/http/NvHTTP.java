@@ -55,6 +55,7 @@ import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 import org.xmlpull.v1.XmlPullParserFactory;
 
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
@@ -407,7 +408,7 @@ public class NvHTTP {
         return details;
     }
 
-    public static List<ComputerDetails.ActiveSession> parseActiveSessions(String serverInfo) throws XmlPullParserException, IOException {
+    public static List<ComputerDetails.ActiveSession> parseActiveSessions(String serverInfo) throws IOException {
         List<ComputerDetails.ActiveSession> sessions = new ArrayList<>();
         if (serverInfo == null || serverInfo.isEmpty()) {
             return sessions;
@@ -415,6 +416,18 @@ public class NvHTTP {
 
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            try {
+                factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            } catch (ParserConfigurationException ignored) {
+            }
+            try {
+                factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            } catch (ParserConfigurationException ignored) {
+            }
+            try {
+                factory.setXIncludeAware(false);
+            } catch (UnsupportedOperationException ignored) {
+            }
             factory.setExpandEntityReferences(false);
             DocumentBuilder builder = factory.newDocumentBuilder();
             Document doc = builder.parse(new InputSource(new StringReader(serverInfo)));
