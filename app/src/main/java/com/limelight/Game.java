@@ -180,6 +180,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_PC_NAME = "PcName";
     public static final String EXTRA_APP_HDR = "HDR";
     public static final String EXTRA_SERVER_CERT = "ServerCert";
+    public static final String EXTRA_DISPLAY_MODE = "DisplayMode";
+    public static final String EXTRA_TARGET_SESSION_ID = "TargetSessionId";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -317,6 +319,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         String uniqueId = Game.this.getIntent().getStringExtra(EXTRA_UNIQUEID);
         boolean appSupportsHdr = Game.this.getIntent().getBooleanExtra(EXTRA_APP_HDR, false);
         byte[] derCertData = Game.this.getIntent().getByteArrayExtra(EXTRA_SERVER_CERT);
+        String displayMode = Game.this.getIntent().getStringExtra(EXTRA_DISPLAY_MODE);
+        String targetSessionId = Game.this.getIntent().getStringExtra(EXTRA_TARGET_SESSION_ID);
 
         app = new NvApp(appName != null ? appName : "app", appId, appSupportsHdr);
 
@@ -479,6 +483,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setColorSpace(decoderRenderer.getPreferredColorSpace())
                 .setColorRange(decoderRenderer.getPreferredColorRange())
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
+                .setDisplayMode(displayMode)
+                .setTargetSessionId(targetSessionId)
                 .build();
 
         // Initialize the connection

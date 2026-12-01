@@ -1,6 +1,8 @@
 package com.limelight.nvstream.http;
 
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Objects;
 
 
@@ -67,6 +69,20 @@ public class ComputerDetails {
     public String macAddress;
     public X509Certificate serverCert;
 
+    public static class ActiveSession {
+        public final String id;
+        public final String clientName;
+        public final String displayMode;
+        public final String outputName;
+
+        public ActiveSession(String id, String clientName, String displayMode, String outputName) {
+            this.id = id;
+            this.clientName = clientName != null ? clientName : "";
+            this.displayMode = displayMode != null ? displayMode : "";
+            this.outputName = outputName != null ? outputName : "";
+        }
+    }
+
     // Transient attributes
     public State state;
     public AddressTuple activeAddress;
@@ -76,6 +92,7 @@ public class ComputerDetails {
     public int runningGameId;
     public String rawAppList;
     public boolean nvidiaServer;
+    public List<ActiveSession> activeSessions = new ArrayList<>();
 
     public ComputerDetails() {
         // Use defaults
@@ -146,6 +163,9 @@ public class ComputerDetails {
         this.runningGameId = details.runningGameId;
         this.nvidiaServer = details.nvidiaServer;
         this.rawAppList = details.rawAppList;
+        this.activeSessions = details.activeSessions != null
+                ? new ArrayList<>(details.activeSessions)
+                : new ArrayList<>();
     }
 
     @Override

@@ -2,6 +2,7 @@ package com.limelight;
 
 import java.io.IOException;
 import java.io.StringReader;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 
@@ -23,8 +24,10 @@ import com.limelight.utils.SpinnerDialog;
 import com.limelight.utils.UiHelper;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.Service;
 import android.content.ComponentName;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
@@ -65,7 +68,6 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     private HashSet<Integer> hiddenAppIds = new HashSet<>();
 
     private final static int START_OR_RESUME_ID = 1;
-    private final static int START_NEW_SESSION_ID = 99;
     private final static int QUIT_ID = 2;
     private final static int START_WITH_QUIT = 4;
     private final static int VIEW_DETAILS_ID = 5;
@@ -401,7 +403,6 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
         if (lastRunningAppId != 0) {
             if (lastRunningAppId == selectedApp.app.getAppId()) {
                 menu.add(Menu.NONE, START_OR_RESUME_ID, 1, getResources().getString(R.string.applist_menu_resume));
-                menu.add(Menu.NONE, START_NEW_SESSION_ID, 2, "Iniciar Nova Sessão");
                 menu.add(Menu.NONE, QUIT_ID, 2, getResources().getString(R.string.applist_menu_quit));
             }
             else {
@@ -453,9 +454,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 return true;
 
             case START_OR_RESUME_ID:
-            case START_NEW_SESSION_ID:
-                // Resume is the same as start for us
-                ServerHelper.doStart(AppView.this, app.app, computer, managerBinder);
+                startAppOrPromptSession(app.app);
                 return true;
 
             case QUIT_ID:
@@ -635,17 +634,94 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                                     long id) {
                 AppObject app = (AppObject) appGridAdapter.getItem(pos);
 
-                // Only open the context menu if something is running, otherwise start it
+                // Only open the context menu if something is running, otherwise start it (or prompt if active sessions exist)
                 if (lastRunningAppId != 0) {
                     openContextMenu(arg1);
                 } else {
-                    ServerHelper.doStart(AppView.this, app.app, computer, managerBinder);
+                    startAppOrPromptSession(app.app);
                 }
             }
         });
         UiHelper.applyStatusBarPadding(listView);
         registerForContextMenu(listView);
         listView.requestFocus();
+    }
+
+    private boolean hasActiveSessions() {
+        return computer != null && computer.activeSessions != null && !computer.activeSessions.isEmpty();
+    }
+
+    private void startAppOrPromptSession(final NvApp app) {
+        if (hasActiveSessions()) {
+            showSessionOrModeDialog(app);
+        } else {
+            ServerHelper.doStart(AppView.this, app, computer, managerBinder);
+        }
+    }
+
+    private void showSessionOrModeDialog(final NvApp app) {
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+
+        for (final ComputerDetails.ActiveSession session : computer.activeSessions) {
+            StringBuilder label = new StringBuilder("Conectar em sessão existente: ");
+            label.append(!session.clientName.isEmpty() ? session.clientName : ("Sessão #" + session.id));
+            if (!session.displayMode.isEmpty() || !session.outputName.isEmpty()) {
+                label.append(" (");
+                if (!session.displayMode.isEmpty()) {
+                    label.append(session.displayMode);
+                }
+                if (!session.outputName.isEmpty()) {
+                    if (!session.displayMode.isEmpty()) {
+                        label.append(" - ");
+                    }
+                    label.append(session.outputName);
+                }
+                label.append(")");
+            }
+            labels.add(label.toString());
+            actions.add(new Runnable() {
+                @Override
+                public void run() {
+                    ServerHelper.doStart(AppView.this, app, computer, managerBinder, "join_session", session.id);
+                }
+            });
+        }
+
+        labels.add("Gerar novo monitor: Apenas minha tela (PC)");
+        actions.add(new Runnable() {
+            @Override
+            public void run() {
+                ServerHelper.doStart(AppView.this, app, computer, managerBinder, "mirror_pc", null);
+            }
+        });
+
+        labels.add("Gerar novo monitor: Estender monitor");
+        actions.add(new Runnable() {
+            @Override
+            public void run() {
+                ServerHelper.doStart(AppView.this, app, computer, managerBinder, "extend_virtual", null);
+            }
+        });
+
+        labels.add("Gerar novo monitor: Apenas este dispositivo (tela principal)");
+        actions.add(new Runnable() {
+            @Override
+            public void run() {
+                ServerHelper.doStart(AppView.this, app, computer, managerBinder, "device_only", null);
+            }
+        });
+
+        new AlertDialog.Builder(this)
+                .setTitle(app.getAppName())
+                .setItems(labels.toArray(new String[0]), new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        actions.get(which).run();
+                    }
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     public static class AppObject {

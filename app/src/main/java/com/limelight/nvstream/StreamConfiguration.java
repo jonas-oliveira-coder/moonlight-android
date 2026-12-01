@@ -28,6 +28,8 @@ public class StreamConfiguration {
     private int colorRange;
     private int colorSpace;
     private boolean persistGamepadsAfterDisconnect;
+    private String displayMode;
+    private String targetSessionId;
 
     public static class Builder {
         private StreamConfiguration config = new StreamConfiguration();
@@ -128,6 +130,16 @@ public class StreamConfiguration {
             return this;
         }
 
+        public StreamConfiguration.Builder setDisplayMode(String displayMode) {
+            config.displayMode = displayMode;
+            return this;
+        }
+
+        public StreamConfiguration.Builder setTargetSessionId(String targetSessionId) {
+            config.targetSessionId = targetSessionId;
+            return this;
+        }
+
         public StreamConfiguration build() {
             return config;
         }
@@ -208,6 +220,14 @@ public class StreamConfiguration {
 
     public boolean getPersistGamepadsAfterDisconnect() {
         return persistGamepadsAfterDisconnect;
+    }
+
+    public String getDisplayMode() {
+        return displayMode;
+    }
+
+    public String getTargetSessionId() {
+        return targetSessionId;
     }
 
     public int getClientRefreshRateX100() {

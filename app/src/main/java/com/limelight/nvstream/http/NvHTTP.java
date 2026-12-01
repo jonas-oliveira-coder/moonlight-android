@@ -8,10 +8,12 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.io.StringReader;
+import java.io.UnsupportedEncodingException;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.Proxy;
 import java.net.Socket;
+import java.net.URLEncoder;
 import java.security.KeyManagementException;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
@@ -22,7 +24,9 @@ import java.security.SecureRandom;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.ListIterator;
 import java.util.Stack;
 import java.util.UUID;
@@ -42,9 +46,18 @@ import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509KeyManager;
 import javax.net.ssl.X509TrustManager;
 
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.InputSource;
+import org.xml.sax.SAXException;
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserException;
 import org.xmlpull.v1.XmlPullParserFactory;
+
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
 
 import com.limelight.BuildConfig;
 import com.limelight.LimeLog;
@@ -386,10 +399,45 @@ public class NvHTTP {
         // The MJOLNIR codename was used by GFE but never by any third-party server
         details.nvidiaServer = getXmlString(serverInfo, "state", true).contains("MJOLNIR");
 
+        details.activeSessions = parseActiveSessions(serverInfo);
+
         // We could reach it so it's online
         details.state = ComputerDetails.State.ONLINE;
 
         return details;
+    }
+
+    public static List<ComputerDetails.ActiveSession> parseActiveSessions(String serverInfo) throws XmlPullParserException, IOException {
+        List<ComputerDetails.ActiveSession> sessions = new ArrayList<>();
+        if (serverInfo == null || serverInfo.isEmpty()) {
+            return sessions;
+        }
+
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setExpandEntityReferences(false);
+            DocumentBuilder builder = factory.newDocumentBuilder();
+            Document doc = builder.parse(new InputSource(new StringReader(serverInfo)));
+
+            NodeList activeSessionsNodes = doc.getElementsByTagName("ActiveSessions");
+            for (int i = 0; i < activeSessionsNodes.getLength(); i++) {
+                Element activeSessionsEl = (Element) activeSessionsNodes.item(i);
+                NodeList sessionNodes = activeSessionsEl.getElementsByTagName("Session");
+                for (int j = 0; j < sessionNodes.getLength(); j++) {
+                    Element sessionEl = (Element) sessionNodes.item(j);
+                    String id = sessionEl.getAttribute("id");
+                    if (id != null && !id.isEmpty()) {
+                        String clientName = sessionEl.getAttribute("clientName");
+                        String displayMode = sessionEl.getAttribute("displayMode");
+                        String outputName = sessionEl.getAttribute("outputName");
+                        sessions.add(new ComputerDetails.ActiveSession(id, clientName, displayMode, outputName));
+                    }
+                }
+            }
+        } catch (ParserConfigurationException | SAXException e) {
+            throw new IOException("Failed to parse ActiveSessions", e);
+        }
+        return sessions;
     }
     
     public ComputerDetails getComputerDetails(boolean likelyOnline) throws IOException, XmlPullParserException {
@@ -754,6 +802,27 @@ public class NvHTTP {
         return new String(hexChars);
     }
     
+    public static String appendDisplayModeParams(String baseQuery, String displayMode, String targetSessionId) {
+        StringBuilder sb = new StringBuilder(baseQuery != null ? baseQuery : "");
+        try {
+            if (displayMode != null && !displayMode.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append('&');
+                }
+                sb.append("displayMode=").append(URLEncoder.encode(displayMode, "UTF-8"));
+            }
+            if (targetSessionId != null && !targetSessionId.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append('&');
+                }
+                sb.append("targetSessionId=").append(URLEncoder.encode(targetSessionId, "UTF-8"));
+            }
+        } catch (UnsupportedEncodingException e) {
+            throw new RuntimeException(e);
+        }
+        return sb.toString();
+    }
+
     public boolean launchApp(ConnectionContext context, String verb, int appId, boolean enableHdr) throws IOException, XmlPullParserException {
         // Using an FPS value over 60 causes SOPS to default to 720p60,
         // so force it to 0 to ensure the correct resolution is set. We
@@ -777,7 +846,7 @@ public class NvHTTP {
             }
         }
 
-        String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb,
+        String launchQuery = appendDisplayModeParams(
             "appid=" + appId +
             "&mode=" + context.negotiatedWidth + "x" + context.negotiatedHeight + "x" + fps +
             "&additionalStates=1&sops=" + (enableSops ? 1 : 0) +
@@ -789,7 +858,11 @@ public class NvHTTP {
             "&remoteControllersBitmap=" + context.streamConfig.getAttachedGamepadMask() +
             "&gcmap=" + context.streamConfig.getAttachedGamepadMask() +
             "&gcpersist="+(context.streamConfig.getPersistGamepadsAfterDisconnect() ? 1 : 0) +
-            MoonBridge.getLaunchUrlQueryParameters());
+            MoonBridge.getLaunchUrlQueryParameters(),
+            context.streamConfig.getDisplayMode(),
+            context.streamConfig.getTargetSessionId());
+
+        String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb, launchQuery);
         if ((verb.equals("launch") && !getXmlString(xmlStr, "gamesession", true).equals("0") ||
                 (verb.equals("resume") && !getXmlString(xmlStr, "resume", true).equals("0")))) {
             // sessionUrl0 will be missing for older GFE versions
