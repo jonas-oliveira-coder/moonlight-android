@@ -61,7 +61,7 @@ public class UsbTunnelManager {
     }
 
     public interface UsbHostListener {
-        void onUsbHostAvailable(String displayName, String host, int port, TransportMode mode);
+        boolean onUsbHostAvailable(String displayName, String host, int port, TransportMode mode);
         void onUsbHostUnavailable();
     }
 
@@ -193,9 +193,10 @@ public class UsbTunnelManager {
                     activeMode = TransportMode.USB_TETHERING;
                     if (previousMode != TransportMode.USB_TETHERING) {
                         LimeLog.info("USB Tethering active on interface " + tetheringIface + "; using direct UDP");
-                        previousMode = TransportMode.USB_TETHERING;
-                        if (listener != null) {
-                            listener.onUsbHostAvailable(USB_HOST_DISPLAY_NAME, LOOPBACK_HOST, HTTP_PORT, TransportMode.USB_TETHERING);
+                        boolean registered = listener == null ||
+                                listener.onUsbHostAvailable(USB_HOST_DISPLAY_NAME, LOOPBACK_HOST, HTTP_PORT, TransportMode.USB_TETHERING);
+                        if (registered) {
+                            previousMode = TransportMode.USB_TETHERING;
                         }
                     }
                 } else if (probeTcpEndpoint(LOOPBACK_HOST, HTTP_PORT, PROBE_TIMEOUT_MS)) {
@@ -205,9 +206,10 @@ public class UsbTunnelManager {
                     activeMode = TransportMode.ADB_TUNNEL;
                     if (previousMode != TransportMode.ADB_TUNNEL) {
                         LimeLog.info("ADB reverse tunnel detected on 127.0.0.1:" + HTTP_PORT);
-                        previousMode = TransportMode.ADB_TUNNEL;
-                        if (listener != null) {
-                            listener.onUsbHostAvailable(USB_HOST_DISPLAY_NAME, LOOPBACK_HOST, HTTP_PORT, TransportMode.ADB_TUNNEL);
+                        boolean registered = listener == null ||
+                                listener.onUsbHostAvailable(USB_HOST_DISPLAY_NAME, LOOPBACK_HOST, HTTP_PORT, TransportMode.ADB_TUNNEL);
+                        if (registered) {
+                            previousMode = TransportMode.ADB_TUNNEL;
                         }
                     }
                 } else {
@@ -306,29 +308,33 @@ public class UsbTunnelManager {
     private void udpToTcpLoop(int socketIndex, int channelId) {
         byte[] buffer = new byte[MAX_UDP_PAYLOAD];
         DatagramSocket udp = udpSockets[socketIndex];
-        while (bridgeActive.get() && udp != null && !udp.isClosed()) {
-            try {
-                DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
-                udp.receive(packet);
-                if (packet.getSocketAddress() != null) {
-                    clientReturnAddresses.put(channelId, packet.getSocketAddress());
-                }
-                byte[] framed = encodeUdpFrame(channelId, packet.getData(), packet.getOffset(), packet.getLength());
-                synchronized (tcpWriteLock) {
-                    Socket tcp = bridgeTcpSocket;
-                    if (tcp == null || tcp.isClosed()) {
-                        break;
+        try {
+            while (bridgeActive.get() && udp != null && !udp.isClosed()) {
+                try {
+                    DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
+                    udp.receive(packet);
+                    if (packet.getSocketAddress() != null) {
+                        clientReturnAddresses.put(channelId, packet.getSocketAddress());
                     }
-                    OutputStream out = tcp.getOutputStream();
-                    out.write(framed);
-                    out.flush();
+                    byte[] framed = encodeUdpFrame(channelId, packet.getData(), packet.getOffset(), packet.getLength());
+                    synchronized (tcpWriteLock) {
+                        Socket tcp = bridgeTcpSocket;
+                        if (tcp == null || tcp.isClosed()) {
+                            break;
+                        }
+                        OutputStream out = tcp.getOutputStream();
+                        out.write(framed);
+                        out.flush();
+                    }
+                } catch (IOException e) {
+                    if (bridgeActive.get()) {
+                        LimeLog.warning("USB tunnel UDP->TCP error on channel " + channelId + ": " + e.getMessage());
+                    }
+                    break;
                 }
-            } catch (IOException e) {
-                if (bridgeActive.get()) {
-                    LimeLog.warning("USB tunnel UDP->TCP error on channel " + channelId + ": " + e.getMessage());
-                }
-                break;
             }
+        } finally {
+            stopBridge();
         }
     }
 

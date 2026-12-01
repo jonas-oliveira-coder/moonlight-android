@@ -790,9 +790,9 @@ public class ComputerManagerService extends Service {
 
         usbTunnelManager = new UsbTunnelManager(new UsbTunnelManager.UsbHostListener() {
             @Override
-            public void onUsbHostAvailable(String displayName, String host, int port, UsbTunnelManager.TransportMode mode) {
+            public boolean onUsbHostAvailable(String displayName, String host, int port, UsbTunnelManager.TransportMode mode) {
                 if (mode != UsbTunnelManager.TransportMode.ADB_TUNNEL) {
-                    return;
+                    return true;
                 }
                 ComputerDetails details = new ComputerDetails();
                 details.name = displayName;
@@ -811,10 +811,12 @@ public class ComputerManagerService extends Service {
                                 }
                             }
                         }
+                        return true;
                     }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
+                return false;
             }
 
             @Override
