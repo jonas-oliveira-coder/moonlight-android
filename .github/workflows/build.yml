@@ -5,8 +5,15 @@ on:
     branches:
       - master
       - feat/**
+    tags:
+      - 'v*'
   pull_request:
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional release tag (e.g. v1.0.0) in addition to latest'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -45,7 +52,7 @@ jobs:
           path: app/build/outputs/apk/nonRoot/debug/*.apk
 
       - name: Publish GitHub Release
-        if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+        if: (github.ref == 'refs/heads/master' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -55,6 +62,24 @@ jobs:
           else
             gh release create latest "$APK_PATH" \
               --title "Moonlight Android (Custom Fork)" \
-              --notes "Automated build from master (${{ github.sha }})" \
+              --notes "Automated build from ${{ github.ref_name }} (${{ github.sha }})" \
               -R "${{ github.repository }}"
+          fi
+
+          EXTRA_TAG=""
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            EXTRA_TAG="${{ github.ref_name }}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            EXTRA_TAG="${{ inputs.version }}"
+          fi
+
+          if [ -n "$EXTRA_TAG" ] && [ "$EXTRA_TAG" != "latest" ]; then
+            if gh release view "$EXTRA_TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+              gh release upload "$EXTRA_TAG" "$APK_PATH" --clobber -R "${{ github.repository }}"
+            else
+              gh release create "$EXTRA_TAG" "$APK_PATH" \
+                --title "Moonlight Android ${EXTRA_TAG}" \
+                --notes "Release ${EXTRA_TAG} (${{ github.sha }})" \
+                -R "${{ github.repository }}"
+            fi
           fi
