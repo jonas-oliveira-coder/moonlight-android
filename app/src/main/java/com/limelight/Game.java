@@ -19,6 +19,7 @@ import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.computers.UsbTunnelManager;
+import com.limelight.nvstream.MicStreamClient;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
 import com.limelight.nvstream.StreamConfiguration;
@@ -119,6 +120,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private SharedPreferences tombstonePrefs;
 
     private NvConnection conn;
+    private MicStreamClient micStreamClient;
+    private String activeStreamHost;
+    private static final int REQUEST_RECORD_AUDIO = 1001;
     private SpinnerDialog spinner;
     private boolean displayedFailureDialog = false;
     private boolean connecting = false;
@@ -348,6 +352,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         pcName = Game.this.getIntent().getStringExtra(EXTRA_PC_NAME);
 
         String host = Game.this.getIntent().getStringExtra(EXTRA_HOST);
+        activeStreamHost = host;
         int port = Game.this.getIntent().getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
         int httpsPort = Game.this.getIntent().getIntExtra(EXTRA_HTTPS_PORT, 0); // 0 is treated as unknown
         int appId = Game.this.getIntent().getIntExtra(EXTRA_APP_ID, StreamConfiguration.INVALID_APP_ID);
@@ -1105,6 +1110,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (controllerHandler != null) {
             controllerHandler.destroy();
         }
+        if (micStreamClient != null) {
+            micStreamClient.stop();
+            micStreamClient = null;
+        }
         if (keyboardTranslator != null) {
             InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
             inputManager.unregisterInputDeviceListener(keyboardTranslator);
@@ -1137,6 +1146,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Destroy the capture provider
         inputCaptureProvider.destroy();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_RECORD_AUDIO
+                && grantResults.length > 0
+                && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+                && connected
+                && prefConfig != null
+                && prefConfig.deviceMic
+                && activeStreamHost != null) {
+            if (micStreamClient == null) {
+                micStreamClient = new MicStreamClient();
+            }
+            micStreamClient.start(Game.this, activeStreamHost, prefConfig.bluetoothMic);
+        }
     }
 
     @Override
@@ -2493,6 +2519,41 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connected = true;
                 connecting = false;
                 updatePipAutoEnter();
+
+                if (prefConfig != null && prefConfig.deviceMic && activeStreamHost != null) {
+                    boolean hasRecord = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                    boolean hasBt = !prefConfig.bluetoothMic || Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                            checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                    if (hasRecord && hasBt) {
+                        if (micStreamClient == null) {
+                            micStreamClient = new MicStreamClient();
+                        }
+                        micStreamClient.start(Game.this, activeStreamHost, prefConfig.bluetoothMic);
+                    } else if (!hasRecord) {
+                        if (prefConfig.bluetoothMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            requestPermissions(
+                                    new String[]{
+                                            android.Manifest.permission.RECORD_AUDIO,
+                                            android.Manifest.permission.BLUETOOTH_CONNECT
+                                    },
+                                    REQUEST_RECORD_AUDIO
+                            );
+                        } else {
+                            requestPermissions(
+                                    new String[]{android.Manifest.permission.RECORD_AUDIO},
+                                    REQUEST_RECORD_AUDIO
+                            );
+                        }
+                    } else {
+                        requestPermissions(
+                                new String[]{android.Manifest.permission.BLUETOOTH_CONNECT},
+                                REQUEST_RECORD_AUDIO
+                        );
+                    }
+                }
 
                 // Hide the mouse cursor now after a short delay.
                 // Doing it before dismissing the spinner seems to be undone

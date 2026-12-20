@@ -16,7 +16,8 @@ You can follow development on our [Discord server](https://moonlight-stream.org/
 
 This fork adds multi-monitor session management, portrait/touch improvements, and direct USB streaming support for pairing with the custom Sunshine host:
 
-- **Session & Display Mode Picker:** When launching an app, choose between joining an active host session (`join_session`) or creating a new monitor (`mirror_pc`, `extend_virtual`, or `device_only` with the tablet/phone as the primary screen).
+- **Session & Display Mode Shortcuts:** Mode apps (`Tela Existente`, `Nova Tela Virtual`, `Expandir Tela`, `Apenas Dispositivo`, `Steam Big Picture`) launch directly with their configured display mode without a popup, while `Sessão Existente` lists active host sessions to join (`join_session`).
+- **Device & Bluetooth Microphone (Off by default):** Optional `Use device microphone` and `Use Bluetooth microphone` settings stream 48 kHz mono PCM to Sunshine (TCP `48016`, also forwarded over ADB) to expose a separate input-only `<Device>-Microfone-Sunshine` source on the host without changing the system default mic.
 - **Native Multi-Touch & Dynamic Orientation:** Defaults `touchscreenTrackpad` to `false` for direct multi-touch input (`trySendTouchEvent`) and automatically adapts stream dimensions and Activity orientation to portrait when held vertically in virtual display modes.
 - **Hybrid USB Connection (USB Tethering + ADB Tunnel):** Prioritizes direct UDP over active USB Tethering interfaces, or automatically connects via `127.0.0.1` ADB reverse tunnel (`PC via Cabo USB`) with a local UDP↔TCP bridge (`48015`) while preserving saved manual/LAN addresses.
 - **Automated Builds:** Download the latest APK from [GitHub Actions](https://github.com/jonas-oliveira-coder/moonlight-android/actions) or [Releases](https://github.com/jonas-oliveira-coder/moonlight-android/releases).

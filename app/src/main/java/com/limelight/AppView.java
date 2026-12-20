@@ -658,7 +658,68 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
     }
 
     private void startAppOrPromptSession(final NvApp app) {
-        showSessionOrModeDialog(app);
+        String name = app.getAppName() != null ? app.getAppName().trim() : "";
+        if ("Tela Existente".equalsIgnoreCase(name)) {
+            ServerHelper.doStart(AppView.this, app, computer, managerBinder, "mirror_pc", null);
+            return;
+        }
+        if ("Nova Tela Virtual".equalsIgnoreCase(name) || "Expandir Tela".equalsIgnoreCase(name)) {
+            ServerHelper.doStart(AppView.this, app, computer, managerBinder, "extend_virtual", null);
+            return;
+        }
+        if ("Apenas Dispositivo".equalsIgnoreCase(name) || "Steam Big Picture".equalsIgnoreCase(name)) {
+            ServerHelper.doStart(AppView.this, app, computer, managerBinder, "device_only", null);
+            return;
+        }
+        if ("Sessão Existente".equalsIgnoreCase(name) || "Sessao Existente".equalsIgnoreCase(name)) {
+            if (!hasActiveSessions()) {
+                Toast.makeText(AppView.this, "Nenhuma sessão ativa no momento", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            showActiveSessionsDialog(app);
+            return;
+        }
+        if (hasActiveSessions()) {
+            showSessionOrModeDialog(app);
+            return;
+        }
+        ServerHelper.doStart(AppView.this, app, computer, managerBinder, null, null);
+    }
+
+    private void showActiveSessionsDialog(final NvApp app) {
+        final List<String> labels = new ArrayList<>();
+        final List<Runnable> actions = new ArrayList<>();
+        if (computer != null && computer.activeSessions != null) {
+            for (final ComputerDetails.ActiveSession session : computer.activeSessions) {
+                StringBuilder label = new StringBuilder("Conectar em sessão existente: ");
+                label.append(!session.clientName.isEmpty() ? session.clientName : ("Sessão #" + session.id));
+                if (!session.displayMode.isEmpty() || !session.outputName.isEmpty()) {
+                    label.append(" (");
+                    if (!session.displayMode.isEmpty()) {
+                        label.append(session.displayMode);
+                    }
+                    if (!session.outputName.isEmpty()) {
+                        if (!session.displayMode.isEmpty()) {
+                            label.append(" - ");
+                        }
+                        label.append(session.outputName);
+                    }
+                    label.append(")");
+                }
+                labels.add(label.toString());
+                actions.add(new Runnable() {
+                    @Override
+                    public void run() {
+                        ServerHelper.doStart(AppView.this, app, computer, managerBinder, "join_session", session.id);
+                    }
+                });
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(app.getAppName())
+                .setItems(labels.toArray(new String[0]), (dialog, which) -> actions.get(which).run())
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     private void showSessionOrModeDialog(final NvApp app) {

@@ -234,6 +234,10 @@
     <string name="summary_checkbox_enable_sops">Allow GFE to modify game settings for optimal streaming</string>
     <string name="title_checkbox_host_audio">Play audio on PC</string>
     <string name="summary_checkbox_host_audio">Play audio from the computer and this device</string>
+    <string name="title_checkbox_device_mic">Use device microphone</string>
+    <string name="summary_checkbox_device_mic">Send this device microphone as a separate input on the PC</string>
+    <string name="title_checkbox_bluetooth_mic">Use Bluetooth microphone</string>
+    <string name="summary_checkbox_bluetooth_mic">Use a connected Bluetooth headset microphone when available</string>
 
     <string name="category_advanced_settings">Advanced Settings</string>
     <string name="title_unlock_fps">Unlock all possible frame rates</string>
