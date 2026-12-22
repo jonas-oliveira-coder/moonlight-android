@@ -44,8 +44,20 @@ public class CameraStreamClient {
     private static final int CAMERA_PORT = 48017;
     private static final int FRAME_MAGIC = 0x4D43414D; // "MCAM"
 
+    private static final class FramePacket {
+        final byte[] jpeg;
+        final int rotation;
+
+        FramePacket(byte[] jpeg, int rotation) {
+            this.jpeg = jpeg;
+            this.rotation = rotation;
+        }
+    }
+
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final LinkedBlockingQueue<byte[]> frameQueue = new LinkedBlockingQueue<>(2);
+    private final LinkedBlockingQueue<FramePacket> frameQueue = new LinkedBlockingQueue<>(2);
+    private byte[] reusableNv21;
+    private final ByteArrayOutputStream reusableJpegOut = new ByteArrayOutputStream(128 * 1024);
 
     private HandlerThread cameraThread;
     private Handler cameraHandler;
@@ -162,9 +174,10 @@ public class CameraStreamClient {
                         }
                         lastFrameMs = now;
                         int rotDeg = computeRotationDegrees();
-                        byte[] jpeg = yuv420ToJpeg(image, jpegQuality, rotDeg);
+                        byte[] jpeg = yuv420ToJpeg(image, jpegQuality);
                         if (jpeg != null) {
-                            while (!frameQueue.offer(jpeg)) {
+                            FramePacket pkt = new FramePacket(jpeg, rotDeg);
+                            while (!frameQueue.offer(pkt)) {
                                 frameQueue.poll();
                             }
                         }
@@ -272,61 +285,7 @@ public class CameraStreamClient {
         return (sensorOrientation - deviceDegrees + 360) % 360;
     }
 
-    private static byte[] rotateNv21(byte[] nv21, int width, int height, int rotationDegrees) {
-        if (rotationDegrees == 0) {
-            return nv21;
-        }
-        byte[] out = new byte[nv21.length];
-        int frameSize = width * height;
-        if (rotationDegrees == 180) {
-            for (int i = 0; i < frameSize; i++) {
-                out[i] = nv21[frameSize - 1 - i];
-            }
-            for (int i = 0; i < frameSize / 2; i += 2) {
-                int src = frameSize + (frameSize / 2 - 2 - i);
-                out[frameSize + i] = nv21[src];
-                out[frameSize + i + 1] = nv21[src + 1];
-            }
-            return out;
-        }
-
-        if (rotationDegrees == 90) {
-            int idx = 0;
-            for (int x = 0; x < width; x++) {
-                for (int y = height - 1; y >= 0; y--) {
-                    out[idx++] = nv21[y * width + x];
-                }
-            }
-            idx = frameSize;
-            for (int x = 0; x < width; x += 2) {
-                for (int y = height / 2 - 1; y >= 0; y--) {
-                    int src = frameSize + y * width + x;
-                    out[idx++] = nv21[src];
-                    out[idx++] = nv21[src + 1];
-                }
-            }
-            return out;
-        }
-
-        // 270 degrees
-        int idx = 0;
-        for (int x = width - 1; x >= 0; x--) {
-            for (int y = 0; y < height; y++) {
-                out[idx++] = nv21[y * width + x];
-            }
-        }
-        idx = frameSize;
-        for (int x = width - 2; x >= 0; x -= 2) {
-            for (int y = 0; y < height / 2; y++) {
-                int src = frameSize + y * width + x;
-                out[idx++] = nv21[src];
-                out[idx++] = nv21[src + 1];
-            }
-        }
-        return out;
-    }
-
-    private static byte[] yuv420ToJpeg(Image image, int quality, int rotationDegrees) {
+    private byte[] yuv420ToJpeg(Image image, int quality) {
         int width = image.getWidth();
         int height = image.getHeight();
         Image.Plane[] planes = image.getPlanes();
@@ -338,33 +297,64 @@ public class CameraStreamClient {
         int uvRowStride = planes[1].getRowStride();
         int uvPixelStride = planes[1].getPixelStride();
 
-        byte[] nv21 = new byte[width * height * 3 / 2];
-        int pos = 0;
-        for (int r = 0; r < height; r++) {
-            yBuf.position(r * yRowStride);
-            yBuf.get(nv21, pos, width);
-            pos += width;
+        int ySize = width * height;
+        int needed = ySize * 3 / 2;
+        if (reusableNv21 == null || reusableNv21.length != needed) {
+            reusableNv21 = new byte[needed];
         }
-        int chromaHeight = height / 2;
-        int chromaWidth = width / 2;
-        for (int r = 0; r < chromaHeight; r++) {
-            for (int c = 0; c < chromaWidth; c++) {
-                int uvIndex = r * uvRowStride + c * uvPixelStride;
-                nv21[pos++] = vBuf.get(uvIndex);
-                nv21[pos++] = uBuf.get(uvIndex);
+        byte[] nv21 = reusableNv21;
+
+        if (yRowStride == width) {
+            yBuf.position(0);
+            yBuf.get(nv21, 0, ySize);
+        } else {
+            int pos = 0;
+            for (int r = 0; r < height; r++) {
+                yBuf.position(r * yRowStride);
+                yBuf.get(nv21, pos, width);
+                pos += width;
             }
         }
 
-        byte[] rotated = rotateNv21(nv21, width, height, rotationDegrees);
-        int outW = (rotationDegrees == 90 || rotationDegrees == 270) ? height : width;
-        int outH = (rotationDegrees == 90 || rotationDegrees == 270) ? width : height;
+        int chromaHeight = height / 2;
+        if (uvPixelStride == 2 && uvRowStride == width) {
+            // Fast path for NV21/NV12 semi-planar buffers (1 bulk copy instead of 500k+ get() calls)
+            int vRem = Math.min(vBuf.remaining(), ySize / 2);
+            vBuf.position(0);
+            vBuf.get(nv21, ySize, vRem);
+            if (vRem < ySize / 2) {
+                nv21[needed - 1] = uBuf.get(Math.max(0, uBuf.limit() - 1));
+            }
+        } else if (uvPixelStride == 2) {
+            int pos = ySize;
+            for (int r = 0; r < chromaHeight; r++) {
+                int rowStart = r * uvRowStride;
+                int copyLen = Math.min(width, vBuf.limit() - rowStart);
+                vBuf.position(rowStart);
+                vBuf.get(nv21, pos, copyLen);
+                if (copyLen < width) {
+                    nv21[pos + width - 1] = uBuf.get(Math.min(uBuf.limit() - 1, rowStart + width - 2));
+                }
+                pos += width;
+            }
+        } else {
+            int pos = ySize;
+            int chromaWidth = width / 2;
+            for (int r = 0; r < chromaHeight; r++) {
+                for (int c = 0; c < chromaWidth; c++) {
+                    int uvIndex = r * uvRowStride + c * uvPixelStride;
+                    nv21[pos++] = vBuf.get(uvIndex);
+                    nv21[pos++] = uBuf.get(uvIndex);
+                }
+            }
+        }
 
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        YuvImage yuvImage = new YuvImage(rotated, ImageFormat.NV21, outW, outH, null);
-        if (!yuvImage.compressToJpeg(new Rect(0, 0, outW, outH), quality, out)) {
+        reusableJpegOut.reset();
+        YuvImage yuvImage = new YuvImage(nv21, ImageFormat.NV21, width, height, null);
+        if (!yuvImage.compressToJpeg(new Rect(0, 0, width, height), quality, reusableJpegOut)) {
             return null;
         }
-        return out.toByteArray();
+        return reusableJpegOut.toByteArray();
     }
 
     private static boolean supportsFps(CameraCharacteristics chars, int minTargetFps) {
@@ -399,13 +389,13 @@ public class CameraStreamClient {
 
     private static int[] resolveQualityProfile(Context context, CameraCharacteristics chars, String qualityOption) {
         if ("1080p60".equals(qualityOption)) {
-            return new int[]{1920, 1080, 16, 92, 60};
+            return new int[]{1920, 1080, 16, 80, 60};
         }
         if ("1080p".equals(qualityOption)) {
-            return new int[]{1920, 1080, 33, 88, 30};
+            return new int[]{1920, 1080, 33, 82, 30};
         }
         if ("720p".equals(qualityOption)) {
-            return new int[]{1280, 720, 33, 82, 30};
+            return new int[]{1280, 720, 33, 80, 30};
         }
         if ("480p".equals(qualityOption)) {
             return new int[]{640, 480, 50, 75, 20};
@@ -422,9 +412,9 @@ public class CameraStreamClient {
             return new int[]{1280, 720, 50, 78, 20};
         }
         if (supportsFps(chars, 60)) {
-            return new int[]{1920, 1080, 16, 92, 60};
+            return new int[]{1920, 1080, 16, 80, 60};
         }
-        return new int[]{1920, 1080, 33, 88, 30};
+        return new int[]{1920, 1080, 33, 82, 30};
     }
 
     private static Size chooseBestSize(CameraCharacteristics chars, int targetWidth, int targetHeight) {
@@ -465,14 +455,14 @@ public class CameraStreamClient {
             out.flush();
 
             while (running.get() && !Thread.currentThread().isInterrupted()) {
-                byte[] jpeg = frameQueue.take();
+                FramePacket pkt = frameQueue.take();
                 if (!running.get()) {
                     break;
                 }
                 out.writeInt(FRAME_MAGIC);
-                out.writeInt(jpeg.length);
-                out.writeInt(0);
-                out.write(jpeg);
+                out.writeInt(pkt.jpeg.length);
+                out.writeInt(pkt.rotation);
+                out.write(pkt.jpeg);
                 out.flush();
             }
         } catch (InterruptedException ignored) {
