@@ -1,0 +1,355 @@
+package com.limelight.nvstream;
+
+import android.Manifest;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.graphics.ImageFormat;
+import android.graphics.Rect;
+import android.graphics.YuvImage;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCaptureSession;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraDevice;
+import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.util.Size;
+
+import com.limelight.LimeLog;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * Streams JPEG camera frames from the Android device to Sunshine's virtual camera receiver.
+ */
+public class CameraStreamClient {
+    private static final int CAMERA_PORT = 48017;
+    private static final int FRAME_MAGIC = 0x4D43414D; // "MCAM"
+    private static final int TARGET_WIDTH = 1280;
+    private static final int TARGET_HEIGHT = 720;
+
+    private final AtomicBoolean running = new AtomicBoolean(false);
+    private final LinkedBlockingQueue<byte[]> frameQueue = new LinkedBlockingQueue<>(2);
+
+    private HandlerThread cameraThread;
+    private Handler cameraHandler;
+    private Thread networkThread;
+    private CameraDevice cameraDevice;
+    private CameraCaptureSession captureSession;
+    private ImageReader imageReader;
+    private Socket socket;
+
+    public boolean isRunning() {
+        return running.get();
+    }
+
+    public void start(final Context context, final String host, final String facingOption) {
+        if (context == null || host == null || host.isEmpty() || facingOption == null || "none".equals(facingOption)) {
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                context.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            LimeLog.warning("CameraStreamClient: CAMERA permission not granted");
+            return;
+        }
+        if (running.getAndSet(true)) {
+            return;
+        }
+
+        final int targetFacing = "front".equals(facingOption)
+                ? CameraCharacteristics.LENS_FACING_FRONT
+                : CameraCharacteristics.LENS_FACING_BACK;
+
+        cameraThread = new HandlerThread("MoonlightCamera");
+        cameraThread.start();
+        cameraHandler = new Handler(cameraThread.getLooper());
+
+        networkThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runNetworkLoop(host);
+            }
+        }, "CameraStreamNet");
+        networkThread.start();
+
+        openCamera(context, targetFacing);
+    }
+
+    private void openCamera(Context context, int targetFacing) {
+        CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+        if (manager == null) {
+            stop();
+            return;
+        }
+
+        try {
+            String chosenId = null;
+            for (String id : manager.getCameraIdList()) {
+                CameraCharacteristics chars = manager.getCameraCharacteristics(id);
+                Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
+                if (facing != null && facing == targetFacing) {
+                    chosenId = id;
+                    break;
+                }
+            }
+            if (chosenId == null && manager.getCameraIdList().length > 0) {
+                chosenId = manager.getCameraIdList()[0];
+            }
+            if (chosenId == null) {
+                LimeLog.warning("CameraStreamClient: no camera available");
+                stop();
+                return;
+            }
+
+            Size chosenSize = chooseBestSize(manager.getCameraCharacteristics(chosenId));
+            imageReader = ImageReader.newInstance(chosenSize.getWidth(), chosenSize.getHeight(), ImageFormat.YUV_420_888, 2);
+            imageReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
+                private long lastFrameMs = 0;
+
+                @Override
+                public void onImageAvailable(ImageReader reader) {
+                    Image image = null;
+                    try {
+                        image = reader.acquireLatestImage();
+                        if (image == null || !running.get()) {
+                            return;
+                        }
+                        long now = android.os.SystemClock.uptimeMillis();
+                        if (now - lastFrameMs < 50) { // ~20 fps cap
+                            return;
+                        }
+                        lastFrameMs = now;
+                        byte[] jpeg = yuv420ToJpeg(image, 75);
+                        if (jpeg != null) {
+                            while (!frameQueue.offer(jpeg)) {
+                                frameQueue.poll();
+                            }
+                        }
+                    } catch (Exception ignored) {
+                    } finally {
+                        if (image != null) {
+                            image.close();
+                        }
+                    }
+                }
+            }, cameraHandler);
+
+            manager.openCamera(chosenId, new CameraDevice.StateCallback() {
+                @Override
+                public void onOpened(CameraDevice camera) {
+                    if (!running.get()) {
+                        camera.close();
+                        return;
+                    }
+                    cameraDevice = camera;
+                    startPreviewSession();
+                }
+
+                @Override
+                public void onDisconnected(CameraDevice camera) {
+                    camera.close();
+                    cameraDevice = null;
+                }
+
+                @Override
+                public void onError(CameraDevice camera, int error) {
+                    LimeLog.warning("CameraStreamClient: camera error " + error);
+                    camera.close();
+                    cameraDevice = null;
+                    stop();
+                }
+            }, cameraHandler);
+        } catch (CameraAccessException | SecurityException e) {
+            LimeLog.warning("CameraStreamClient: failed to open camera: " + e.getMessage());
+            stop();
+        }
+    }
+
+    private void startPreviewSession() {
+        if (cameraDevice == null || imageReader == null || !running.get()) {
+            return;
+        }
+        try {
+            final CaptureRequest.Builder builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
+            builder.addTarget(imageReader.getSurface());
+            builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+
+            cameraDevice.createCaptureSession(Collections.singletonList(imageReader.getSurface()),
+                    new CameraCaptureSession.StateCallback() {
+                        @Override
+                        public void onConfigured(CameraCaptureSession session) {
+                            if (!running.get() || cameraDevice == null) {
+                                return;
+                            }
+                            captureSession = session;
+                            try {
+                                session.setRepeatingRequest(builder.build(), null, cameraHandler);
+                            } catch (CameraAccessException | IllegalStateException e) {
+                                LimeLog.warning("CameraStreamClient: repeating request failed: " + e.getMessage());
+                            }
+                        }
+
+                        @Override
+                        public void onConfigureFailed(CameraCaptureSession session) {
+                            LimeLog.warning("CameraStreamClient: capture session configure failed");
+                        }
+                    }, cameraHandler);
+        } catch (CameraAccessException | IllegalStateException e) {
+            LimeLog.warning("CameraStreamClient: failed to start session: " + e.getMessage());
+        }
+    }
+
+    private static byte[] yuv420ToJpeg(Image image, int quality) {
+        int width = image.getWidth();
+        int height = image.getHeight();
+        Image.Plane[] planes = image.getPlanes();
+        ByteBuffer yBuf = planes[0].getBuffer();
+        ByteBuffer uBuf = planes[1].getBuffer();
+        ByteBuffer vBuf = planes[2].getBuffer();
+
+        int yRowStride = planes[0].getRowStride();
+        int uvRowStride = planes[1].getRowStride();
+        int uvPixelStride = planes[1].getPixelStride();
+
+        byte[] nv21 = new byte[width * height * 3 / 2];
+        int pos = 0;
+        for (int r = 0; r < height; r++) {
+            yBuf.position(r * yRowStride);
+            yBuf.get(nv21, pos, width);
+            pos += width;
+        }
+        int chromaHeight = height / 2;
+        int chromaWidth = width / 2;
+        for (int r = 0; r < chromaHeight; r++) {
+            for (int c = 0; c < chromaWidth; c++) {
+                int uvIndex = r * uvRowStride + c * uvPixelStride;
+                nv21[pos++] = vBuf.get(uvIndex);
+                nv21[pos++] = uBuf.get(uvIndex);
+            }
+        }
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        YuvImage yuvImage = new YuvImage(nv21, ImageFormat.NV21, width, height, null);
+        if (!yuvImage.compressToJpeg(new Rect(0, 0, width, height), quality, out)) {
+            return null;
+        }
+        return out.toByteArray();
+    }
+
+    private static Size chooseBestSize(CameraCharacteristics chars) {
+        StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
+        if (map == null) {
+            return new Size(640, 480);
+        }
+        Size[] sizes = map.getOutputSizes(ImageFormat.YUV_420_888);
+        if (sizes == null || sizes.length == 0) {
+            return new Size(640, 480);
+        }
+        Size best = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (Size s : sizes) {
+            if (s.getWidth() > TARGET_WIDTH || s.getHeight() > TARGET_HEIGHT) {
+                continue;
+            }
+            int score = Math.abs(s.getWidth() - TARGET_WIDTH) + Math.abs(s.getHeight() - TARGET_HEIGHT);
+            if (best == null || score < bestScore) {
+                best = s;
+                bestScore = score;
+            }
+        }
+        return best != null ? best : sizes[0];
+    }
+
+    private void runNetworkLoop(String host) {
+        try {
+            Socket sock = new Socket();
+            socket = sock;
+            sock.setTcpNoDelay(true);
+            sock.connect(new InetSocketAddress(host, CAMERA_PORT), 3000);
+            DataOutputStream out = new DataOutputStream(sock.getOutputStream());
+
+            String deviceName = Build.MODEL != null ? Build.MODEL.replace('\n', ' ').trim() : "Android";
+            byte[] headerBytes = ("DEVICE:" + deviceName + "\n").getBytes("UTF-8");
+            out.write(headerBytes);
+            out.flush();
+
+            while (running.get() && !Thread.currentThread().isInterrupted()) {
+                byte[] jpeg = frameQueue.take();
+                if (!running.get()) {
+                    break;
+                }
+                out.writeInt(FRAME_MAGIC);
+                out.writeInt(jpeg.length);
+                out.writeInt(0);
+                out.write(jpeg);
+                out.flush();
+            }
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            if (running.get()) {
+                LimeLog.warning("CameraStreamClient: network error: " + e.getMessage());
+            }
+        } finally {
+            closeSocket();
+        }
+    }
+
+    private void closeSocket() {
+        Socket s = socket;
+        socket = null;
+        if (s != null) {
+            try {
+                s.close();
+            } catch (IOException ignored) {}
+        }
+    }
+
+    public void stop() {
+        if (!running.getAndSet(false)) {
+            return;
+        }
+        frameQueue.clear();
+        closeSocket();
+        if (captureSession != null) {
+            try {
+                captureSession.close();
+            } catch (Exception ignored) {}
+            captureSession = null;
+        }
+        if (cameraDevice != null) {
+            try {
+                cameraDevice.close();
+            } catch (Exception ignored) {}
+            cameraDevice = null;
+        }
+        if (imageReader != null) {
+            try {
+                imageReader.close();
+            } catch (Exception ignored) {}
+            imageReader = null;
+        }
+        if (networkThread != null) {
+            networkThread.interrupt();
+            networkThread = null;
+        }
+        if (cameraThread != null) {
+            cameraThread.quitSafely();
+            cameraThread = null;
+            cameraHandler = null;
+        }
+    }
+}

@@ -12,6 +12,7 @@ import com.limelight.binding.input.touch.RelativeTouchContext;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.evdev.EvdevListener;
 import com.limelight.binding.input.touch.TouchContext;
+import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.input.virtual_controller.VirtualController;
 import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
@@ -19,6 +20,7 @@ import com.limelight.binding.video.MediaCodecHelper;
 import com.limelight.binding.video.PerfOverlayListener;
 import com.limelight.computers.ComputerManagerService;
 import com.limelight.computers.UsbTunnelManager;
+import com.limelight.nvstream.CameraStreamClient;
 import com.limelight.nvstream.MicStreamClient;
 import com.limelight.nvstream.NvConnection;
 import com.limelight.nvstream.NvConnectionListener;
@@ -120,9 +122,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private SharedPreferences tombstonePrefs;
 
     private NvConnection conn;
+    private AndroidAudioRenderer audioRenderer;
     private MicStreamClient micStreamClient;
+    private CameraStreamClient cameraStreamClient;
     private String activeStreamHost;
     private static final int REQUEST_RECORD_AUDIO = 1001;
+    private static final int REQUEST_CAMERA = 1002;
+    private boolean backgroundedKeepAlive = false;
+    private final android.content.BroadcastReceiver disconnectReceiver = new android.content.BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (StreamKeepAliveService.ACTION_DISCONNECT.equals(intent.getAction())) {
+                backgroundedKeepAlive = false;
+                stopService(new Intent(Game.this, StreamKeepAliveService.class));
+                stopConnection();
+                finish();
+            }
+        }
+    };
     private SpinnerDialog spinner;
     private boolean displayedFailureDialog = false;
     private boolean connecting = false;
@@ -245,6 +262,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Inflate the content
         setContentView(R.layout.activity_game);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(disconnectReceiver, new android.content.IntentFilter(StreamKeepAliveService.ACTION_DISCONNECT), Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(disconnectReceiver, new android.content.IntentFilter(StreamKeepAliveService.ACTION_DISCONNECT));
+        }
 
         // Start the spinner
         spinner = SpinnerDialog.displayDialog(this, getResources().getString(R.string.conn_establishing_title),
@@ -1107,12 +1130,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     protected void onDestroy() {
         super.onDestroy();
 
+        try {
+            unregisterReceiver(disconnectReceiver);
+        } catch (IllegalArgumentException ignored) {}
+        stopService(new Intent(this, StreamKeepAliveService.class));
+
+        if (conn != null && (connected || connecting)) {
+            stopConnection();
+        }
+
         if (controllerHandler != null) {
             controllerHandler.destroy();
         }
         if (micStreamClient != null) {
             micStreamClient.stop();
             micStreamClient = null;
+        }
+        if (cameraStreamClient != null) {
+            cameraStreamClient.stop();
+            cameraStreamClient = null;
         }
         if (keyboardTranslator != null) {
             InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
@@ -1162,6 +1198,18 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 micStreamClient = new MicStreamClient();
             }
             micStreamClient.start(Game.this, activeStreamHost, prefConfig.bluetoothMic);
+        } else if (requestCode == REQUEST_CAMERA
+                && grantResults.length > 0
+                && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED
+                && connected
+                && prefConfig != null
+                && prefConfig.deviceCamera != null
+                && !"none".equals(prefConfig.deviceCamera)
+                && activeStreamHost != null) {
+            if (cameraStreamClient == null) {
+                cameraStreamClient = new CameraStreamClient();
+            }
+            cameraStreamClient.start(Game.this, activeStreamHost, prefConfig.deviceCamera);
         }
     }
 
@@ -1181,6 +1229,22 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (backgroundedKeepAlive) {
+            backgroundedKeepAlive = false;
+            stopService(new Intent(this, StreamKeepAliveService.class));
+            if (audioRenderer != null) {
+                audioRenderer.setMuted(false);
+            }
+            if (connected) {
+                maybeStartMicStream();
+                maybeStartCameraStream();
+            }
+        }
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
 
@@ -1189,6 +1253,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (virtualController != null) {
             virtualController.hide();
+        }
+
+        if (prefConfig != null && prefConfig.backgroundConnection && !isFinishing() && (connected || connecting)) {
+            backgroundedKeepAlive = true;
+            if (audioRenderer != null) {
+                audioRenderer.setMuted(true);
+            }
+            if (micStreamClient != null) {
+                micStreamClient.stop();
+                micStreamClient = null;
+            }
+            if (cameraStreamClient != null) {
+                cameraStreamClient.stop();
+                cameraStreamClient = null;
+            }
+            Intent keepAliveIntent = new Intent(this, StreamKeepAliveService.class);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(keepAliveIntent);
+            } else {
+                startService(keepAliveIntent);
+            }
+            return;
         }
 
         if (conn != null) {
@@ -2520,40 +2606,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connecting = false;
                 updatePipAutoEnter();
 
-                if (prefConfig != null && prefConfig.deviceMic && activeStreamHost != null) {
-                    boolean hasRecord = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
-                            checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
-                    boolean hasBt = !prefConfig.bluetoothMic || Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                            checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
-                                    == android.content.pm.PackageManager.PERMISSION_GRANTED;
-                    if (hasRecord && hasBt) {
-                        if (micStreamClient == null) {
-                            micStreamClient = new MicStreamClient();
-                        }
-                        micStreamClient.start(Game.this, activeStreamHost, prefConfig.bluetoothMic);
-                    } else if (!hasRecord) {
-                        if (prefConfig.bluetoothMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            requestPermissions(
-                                    new String[]{
-                                            android.Manifest.permission.RECORD_AUDIO,
-                                            android.Manifest.permission.BLUETOOTH_CONNECT
-                                    },
-                                    REQUEST_RECORD_AUDIO
-                            );
-                        } else {
-                            requestPermissions(
-                                    new String[]{android.Manifest.permission.RECORD_AUDIO},
-                                    REQUEST_RECORD_AUDIO
-                            );
-                        }
-                    } else {
-                        requestPermissions(
-                                new String[]{android.Manifest.permission.BLUETOOTH_CONNECT},
-                                REQUEST_RECORD_AUDIO
-                        );
-                    }
-                }
+                maybeStartMicStream();
+                maybeStartCameraStream();
 
                 // Hide the mouse cursor now after a short delay.
                 // Doing it before dismissing the spinner seems to be undone
@@ -2655,8 +2709,67 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             UiHelper.notifyStreamConnecting(Game.this);
 
             decoderRenderer.setRenderTarget(holder);
-            conn.start(new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx),
+            audioRenderer = new AndroidAudioRenderer(Game.this, prefConfig.enableAudioFx);
+            conn.start(audioRenderer,
                     decoderRenderer, Game.this);
+        }
+    }
+
+    private void maybeStartMicStream() {
+        if (prefConfig == null || !prefConfig.deviceMic || activeStreamHost == null) {
+            return;
+        }
+        boolean hasRecord = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        boolean hasBt = !prefConfig.bluetoothMic || Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (hasRecord && hasBt) {
+            if (micStreamClient == null) {
+                micStreamClient = new MicStreamClient();
+            }
+            micStreamClient.start(Game.this, activeStreamHost, prefConfig.bluetoothMic);
+        } else if (!hasRecord) {
+            if (prefConfig.bluetoothMic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                requestPermissions(
+                        new String[]{
+                                android.Manifest.permission.RECORD_AUDIO,
+                                android.Manifest.permission.BLUETOOTH_CONNECT
+                        },
+                        REQUEST_RECORD_AUDIO
+                );
+            } else {
+                requestPermissions(
+                        new String[]{android.Manifest.permission.RECORD_AUDIO},
+                        REQUEST_RECORD_AUDIO
+                );
+            }
+        } else {
+            requestPermissions(
+                    new String[]{android.Manifest.permission.BLUETOOTH_CONNECT},
+                    REQUEST_RECORD_AUDIO
+            );
+        }
+    }
+
+    private void maybeStartCameraStream() {
+        if (prefConfig == null || prefConfig.deviceCamera == null || "none".equals(prefConfig.deviceCamera) || activeStreamHost == null) {
+            return;
+        }
+        boolean hasCamera = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+                checkSelfPermission(android.Manifest.permission.CAMERA)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (hasCamera) {
+            if (cameraStreamClient == null) {
+                cameraStreamClient = new CameraStreamClient();
+            }
+            cameraStreamClient.start(Game.this, activeStreamHost, prefConfig.deviceCamera);
+        } else {
+            requestPermissions(
+                    new String[]{android.Manifest.permission.CAMERA},
+                    REQUEST_CAMERA
+            );
         }
     }
 
@@ -2699,6 +2812,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN) {
             holder.getSurface().setProducerThrottlingEnabled(false);
         }
+
+        if (attemptedConnection && (connected || connecting) && decoderRenderer != null) {
+            decoderRenderer.reattachSurface(holder);
+        }
     }
 
     @Override
@@ -2708,6 +2825,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         if (attemptedConnection) {
+            if (prefConfig != null && prefConfig.backgroundConnection && !isFinishing() && (connected || connecting)) {
+                surfaceCreated = false;
+                decoderRenderer.detachSurface();
+                return;
+            }
+
             // Let the decoder know immediately that the surface is gone
             decoderRenderer.prepareForStop();
 

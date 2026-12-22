@@ -214,6 +214,18 @@
             android:title="@string/title_checkbox_bluetooth_mic"
             android:summary="@string/summary_checkbox_bluetooth_mic"
             android:defaultValue="false" />
+        <ListPreference
+            android:key="list_device_camera"
+            android:title="@string/title_list_device_camera"
+            android:summary="@string/summary_list_device_camera"
+            android:entries="@array/device_camera_names"
+            android:entryValues="@array/device_camera_values"
+            android:defaultValue="none" />
+        <CheckBoxPreference
+            android:key="checkbox_background_connection"
+            android:title="@string/title_checkbox_background_connection"
+            android:summary="@string/summary_checkbox_background_connection"
+            android:defaultValue="true" />
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_ui_settings"
         android:key="category_ui_settings">

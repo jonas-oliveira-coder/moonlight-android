@@ -36,6 +36,8 @@ public class PreferenceConfiguration {
     private static final String HOST_AUDIO_PREF_STRING = "checkbox_host_audio";
     private static final String DEVICE_MIC_PREF_STRING = "checkbox_device_mic";
     private static final String BLUETOOTH_MIC_PREF_STRING = "checkbox_bluetooth_mic";
+    private static final String DEVICE_CAMERA_PREF_STRING = "list_device_camera";
+    private static final String BACKGROUND_CONNECTION_PREF_STRING = "checkbox_background_connection";
     private static final String DEADZONE_PREF_STRING = "seekbar_deadzone";
     private static final String OSC_OPACITY_PREF_STRING = "seekbar_osc_opacity";
     private static final String LANGUAGE_PREF_STRING = "list_languages";
@@ -79,6 +81,8 @@ public class PreferenceConfiguration {
     private static final boolean DEFAULT_HOST_AUDIO = false;
     private static final boolean DEFAULT_DEVICE_MIC = false;
     private static final boolean DEFAULT_BLUETOOTH_MIC = false;
+    private static final String DEFAULT_DEVICE_CAMERA = "none";
+    private static final boolean DEFAULT_BACKGROUND_CONNECTION = true;
     private static final int DEFAULT_DEADZONE = 7;
     private static final int DEFAULT_OPACITY = 90;
     public static final String DEFAULT_LANGUAGE = "default";
@@ -156,6 +160,8 @@ public class PreferenceConfiguration {
     public boolean enableAudioFx;
     public boolean deviceMic;
     public boolean bluetoothMic;
+    public String deviceCamera;
+    public boolean backgroundConnection;
     public boolean reduceRefreshRate;
     public boolean fullRange;
     public boolean gamepadMotionSensors;
@@ -583,6 +589,8 @@ public class PreferenceConfiguration {
         config.playHostAudio = prefs.getBoolean(HOST_AUDIO_PREF_STRING, DEFAULT_HOST_AUDIO);
         config.deviceMic = prefs.getBoolean(DEVICE_MIC_PREF_STRING, DEFAULT_DEVICE_MIC);
         config.bluetoothMic = prefs.getBoolean(BLUETOOTH_MIC_PREF_STRING, DEFAULT_BLUETOOTH_MIC);
+        config.deviceCamera = prefs.getString(DEVICE_CAMERA_PREF_STRING, DEFAULT_DEVICE_CAMERA);
+        config.backgroundConnection = prefs.getBoolean(BACKGROUND_CONNECTION_PREF_STRING, DEFAULT_BACKGROUND_CONNECTION);
         config.smallIconMode = prefs.getBoolean(SMALL_ICONS_PREF_STRING, getDefaultSmallMode(context));
         config.multiController = prefs.getBoolean(MULTI_CONTROLLER_PREF_STRING, DEFAULT_MULTI_CONTROLLER);
         config.usbDriver = prefs.getBoolean(USB_DRIVER_PREF_SRING, DEFAULT_USB_DRIVER);

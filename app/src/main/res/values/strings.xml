@@ -238,6 +238,16 @@
     <string name="summary_checkbox_device_mic">Send this device microphone as a separate input on the PC</string>
     <string name="title_checkbox_bluetooth_mic">Use Bluetooth microphone</string>
     <string name="summary_checkbox_bluetooth_mic">Use a connected Bluetooth headset microphone when available</string>
+    <string name="title_list_device_camera">Device camera</string>
+    <string name="summary_list_device_camera">Stream this device\'s camera as a virtual webcam on the PC</string>
+    <string name="device_camera_none">Disabled</string>
+    <string name="device_camera_front">Front camera</string>
+    <string name="device_camera_back">Back camera</string>
+    <string name="title_checkbox_background_connection">Keep connection in background</string>
+    <string name="summary_checkbox_background_connection">Keep the stream connected (muted) when switching apps instead of disconnecting immediately</string>
+    <string name="notif_stream_active_title">Stream active in background</string>
+    <string name="notif_stream_active_text">Tap to return to your session</string>
+    <string name="notif_stream_disconnect">Disconnect</string>
 
     <string name="category_advanced_settings">Advanced Settings</string>
     <string name="title_unlock_fps">Unlock all possible frame rates</string>

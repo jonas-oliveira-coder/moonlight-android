@@ -43,6 +43,17 @@
         <item>71</item>
     </string-array>
 
+    <string-array name="device_camera_names">
+        <item>@string/device_camera_none</item>
+        <item>@string/device_camera_front</item>
+        <item>@string/device_camera_back</item>
+    </string-array>
+    <string-array name="device_camera_values" translatable="false">
+        <item>none</item>
+        <item>front</item>
+        <item>back</item>
+    </string-array>
+
     <!-- Don't forget to update locales_config.xml when you modify this! -->
     <string-array name="language_names" translatable="false">
         <item>Default</item>

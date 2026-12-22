@@ -23,6 +23,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.content.Context;
+import android.graphics.SurfaceTexture;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
@@ -35,6 +36,7 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.Range;
 import android.view.Choreographer;
+import android.view.Surface;
 import android.view.SurfaceHolder;
 
 public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements Choreographer.FrameCallback {
@@ -68,6 +70,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private int initialWidth, initialHeight;
     private int videoFormat;
     private SurfaceHolder renderTarget;
+    private SurfaceTexture dummySurfaceTexture;
+    private Surface dummySurface;
     private volatile boolean stopping;
     private CrashListener crashListener;
     private boolean reportedCrash;
@@ -271,6 +275,37 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     public void setRenderTarget(SurfaceHolder renderTarget) {
         this.renderTarget = renderTarget;
+    }
+
+    public void detachSurface() {
+        notifyVideoBackground();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && videoDecoder != null) {
+            try {
+                if (dummySurface == null) {
+                    dummySurfaceTexture = new SurfaceTexture(0);
+                    dummySurfaceTexture.setDefaultBufferSize(1, 1);
+                    dummySurface = new Surface(dummySurfaceTexture);
+                }
+                videoDecoder.setOutputSurface(dummySurface);
+            } catch (Exception e) {
+                LimeLog.warning("Failed to detach decoder surface to dummy surface: " + e.getMessage());
+            }
+        }
+    }
+
+    public void reattachSurface(SurfaceHolder holder) {
+        this.renderTarget = holder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && videoDecoder != null && holder != null) {
+            Surface surface = holder.getSurface();
+            if (surface != null && surface.isValid()) {
+                try {
+                    videoDecoder.setOutputSurface(surface);
+                } catch (Exception e) {
+                    LimeLog.warning("Failed to reattach decoder surface: " + e.getMessage());
+                }
+            }
+        }
+        notifyVideoForeground();
     }
 
     public MediaCodecDecoderRenderer(Activity activity, PreferenceConfiguration prefs,
@@ -1248,6 +1283,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     @Override
     public void cleanup() {
         videoDecoder.release();
+        if (dummySurface != null) {
+            dummySurface.release();
+            dummySurface = null;
+        }
+        if (dummySurfaceTexture != null) {
+            dummySurfaceTexture.release();
+            dummySurfaceTexture = null;
+        }
     }
 
     @Override
