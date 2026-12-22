@@ -802,10 +802,14 @@ public class ComputerManagerService extends Service {
 
                 @Override
                 public void onLost(Network network) {
-                    LimeLog.info("Offlining PCs due to network loss");
+                    ConnectivityManager mgr = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                    boolean hasActiveNetwork = mgr != null && mgr.getActiveNetwork() != null;
+                    LimeLog.info("Network lost (activeNetwork=" + hasActiveNetwork + "); updating PC state");
                     synchronized (pollingTuples) {
                         for (PollingTuple tuple : pollingTuples) {
-                            tuple.computer.state = ComputerDetails.State.OFFLINE;
+                            tuple.computer.state = hasActiveNetwork
+                                    ? ComputerDetails.State.UNKNOWN
+                                    : ComputerDetails.State.OFFLINE;
                             if (listener != null) {
                                 listener.notifyComputerUpdated(tuple.computer);
                             }
@@ -859,6 +863,9 @@ public class ComputerManagerService extends Service {
                             boolean wasUsingUsb = tuple.computer.usbAddress.equals(tuple.computer.activeAddress);
                             tuple.computer.usbAddress = null;
                             if (wasUsingUsb) {
+                                tuple.computer.activeAddress = tuple.computer.localAddress != null
+                                        ? tuple.computer.localAddress
+                                        : (tuple.computer.manualAddress != null ? tuple.computer.manualAddress : tuple.computer.remoteAddress);
                                 tuple.computer.state = ComputerDetails.State.UNKNOWN;
                             }
                             if (listener != null) {
