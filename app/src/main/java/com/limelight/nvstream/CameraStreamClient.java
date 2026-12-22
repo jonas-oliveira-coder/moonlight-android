@@ -20,6 +20,9 @@ import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Size;
 
+import android.view.Surface;
+import android.view.WindowManager;
+
 import com.limelight.LimeLog;
 
 import java.io.ByteArrayOutputStream;
@@ -51,6 +54,9 @@ public class CameraStreamClient {
     private CameraCaptureSession captureSession;
     private ImageReader imageReader;
     private Socket socket;
+    private Context appContext;
+    private int sensorOrientation = 0;
+    private boolean isFrontCamera = false;
 
     public boolean isRunning() {
         return running.get();
@@ -72,6 +78,8 @@ public class CameraStreamClient {
         final int targetFacing = "front".equals(facingOption)
                 ? CameraCharacteristics.LENS_FACING_FRONT
                 : CameraCharacteristics.LENS_FACING_BACK;
+        this.appContext = context.getApplicationContext();
+        this.isFrontCamera = (targetFacing == CameraCharacteristics.LENS_FACING_FRONT);
 
         cameraThread = new HandlerThread("MoonlightCamera");
         cameraThread.start();
@@ -114,7 +122,13 @@ public class CameraStreamClient {
                 return;
             }
 
-            Size chosenSize = chooseBestSize(manager.getCameraCharacteristics(chosenId));
+            CameraCharacteristics chosenChars = manager.getCameraCharacteristics(chosenId);
+            Integer orientation = chosenChars.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            sensorOrientation = orientation != null ? orientation : 0;
+            Integer actualFacing = chosenChars.get(CameraCharacteristics.LENS_FACING);
+            isFrontCamera = actualFacing != null && actualFacing == CameraCharacteristics.LENS_FACING_FRONT;
+
+            Size chosenSize = chooseBestSize(chosenChars);
             imageReader = ImageReader.newInstance(chosenSize.getWidth(), chosenSize.getHeight(), ImageFormat.YUV_420_888, 2);
             imageReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 private long lastFrameMs = 0;
@@ -132,7 +146,8 @@ public class CameraStreamClient {
                             return;
                         }
                         lastFrameMs = now;
-                        byte[] jpeg = yuv420ToJpeg(image, 75);
+                        int rotDeg = computeRotationDegrees();
+                        byte[] jpeg = yuv420ToJpeg(image, 75, rotDeg);
                         if (jpeg != null) {
                             while (!frameQueue.offer(jpeg)) {
                                 frameQueue.poll();
@@ -212,7 +227,88 @@ public class CameraStreamClient {
         }
     }
 
-    private static byte[] yuv420ToJpeg(Image image, int quality) {
+    private int computeRotationDegrees() {
+        int deviceDegrees = 0;
+        if (appContext != null) {
+            WindowManager wm = (WindowManager) appContext.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null && wm.getDefaultDisplay() != null) {
+                switch (wm.getDefaultDisplay().getRotation()) {
+                    case Surface.ROTATION_90:
+                        deviceDegrees = 90;
+                        break;
+                    case Surface.ROTATION_180:
+                        deviceDegrees = 180;
+                        break;
+                    case Surface.ROTATION_270:
+                        deviceDegrees = 270;
+                        break;
+                    default:
+                        deviceDegrees = 0;
+                        break;
+                }
+            }
+        }
+        if (isFrontCamera) {
+            return (sensorOrientation + deviceDegrees) % 360;
+        }
+        return (sensorOrientation - deviceDegrees + 360) % 360;
+    }
+
+    private static byte[] rotateNv21(byte[] nv21, int width, int height, int rotationDegrees) {
+        if (rotationDegrees == 0) {
+            return nv21;
+        }
+        byte[] out = new byte[nv21.length];
+        int frameSize = width * height;
+        if (rotationDegrees == 180) {
+            for (int i = 0; i < frameSize; i++) {
+                out[i] = nv21[frameSize - 1 - i];
+            }
+            for (int i = 0; i < frameSize / 2; i += 2) {
+                int src = frameSize + (frameSize / 2 - 2 - i);
+                out[frameSize + i] = nv21[src];
+                out[frameSize + i + 1] = nv21[src + 1];
+            }
+            return out;
+        }
+
+        if (rotationDegrees == 90) {
+            int idx = 0;
+            for (int x = 0; x < width; x++) {
+                for (int y = height - 1; y >= 0; y--) {
+                    out[idx++] = nv21[y * width + x];
+                }
+            }
+            idx = frameSize;
+            for (int x = 0; x < width; x += 2) {
+                for (int y = height / 2 - 1; y >= 0; y--) {
+                    int src = frameSize + y * width + x;
+                    out[idx++] = nv21[src];
+                    out[idx++] = nv21[src + 1];
+                }
+            }
+            return out;
+        }
+
+        // 270 degrees
+        int idx = 0;
+        for (int x = width - 1; x >= 0; x--) {
+            for (int y = 0; y < height; y++) {
+                out[idx++] = nv21[y * width + x];
+            }
+        }
+        idx = frameSize;
+        for (int x = width - 2; x >= 0; x -= 2) {
+            for (int y = 0; y < height / 2; y++) {
+                int src = frameSize + y * width + x;
+                out[idx++] = nv21[src];
+                out[idx++] = nv21[src + 1];
+            }
+        }
+        return out;
+    }
+
+    private static byte[] yuv420ToJpeg(Image image, int quality, int rotationDegrees) {
         int width = image.getWidth();
         int height = image.getHeight();
         Image.Plane[] planes = image.getPlanes();
@@ -241,9 +337,13 @@ public class CameraStreamClient {
             }
         }
 
+        byte[] rotated = rotateNv21(nv21, width, height, rotationDegrees);
+        int outW = (rotationDegrees == 90 || rotationDegrees == 270) ? height : width;
+        int outH = (rotationDegrees == 90 || rotationDegrees == 270) ? width : height;
+
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        YuvImage yuvImage = new YuvImage(nv21, ImageFormat.NV21, width, height, null);
-        if (!yuvImage.compressToJpeg(new Rect(0, 0, width, height), quality, out)) {
+        YuvImage yuvImage = new YuvImage(rotated, ImageFormat.NV21, outW, outH, null);
+        if (!yuvImage.compressToJpeg(new Rect(0, 0, outW, outH), quality, out)) {
             return null;
         }
         return out.toByteArray();
