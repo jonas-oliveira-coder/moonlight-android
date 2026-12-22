@@ -19,6 +19,7 @@ import android.media.ImageReader;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.util.Range;
 import android.util.Size;
 
 import android.view.Surface;
@@ -56,6 +57,7 @@ public class CameraStreamClient {
     private Context appContext;
     private int sensorOrientation = 0;
     private boolean isFrontCamera = false;
+    private Range<Integer> targetFpsRange = null;
 
     public boolean isRunning() {
         return running.get();
@@ -136,6 +138,8 @@ public class CameraStreamClient {
             final int maxH = profile[1];
             final long minFrameIntervalMs = profile[2];
             final int jpegQuality = profile[3];
+            final int targetFps = profile[4];
+            targetFpsRange = findBestFpsRange(chosenChars, targetFps);
 
             Size chosenSize = chooseBestSize(chosenChars, maxW, maxH);
             LimeLog.info("CameraStreamClient: selected " + chosenSize.getWidth() + "x" + chosenSize.getHeight()
@@ -212,6 +216,9 @@ public class CameraStreamClient {
             final CaptureRequest.Builder builder = cameraDevice.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
             builder.addTarget(imageReader.getSurface());
             builder.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
+            if (targetFpsRange != null) {
+                builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, targetFpsRange);
+            }
 
             cameraDevice.createCaptureSession(Collections.singletonList(imageReader.getSurface()),
                     new CameraCaptureSession.StateCallback() {
@@ -360,15 +367,48 @@ public class CameraStreamClient {
         return out.toByteArray();
     }
 
+    private static boolean supportsFps(CameraCharacteristics chars, int minTargetFps) {
+        Range<Integer>[] ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (ranges == null) {
+            return false;
+        }
+        for (Range<Integer> r : ranges) {
+            if (r.getUpper() >= minTargetFps) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Range<Integer> findBestFpsRange(CameraCharacteristics chars, int targetFps) {
+        Range<Integer>[] ranges = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES);
+        if (ranges == null || ranges.length == 0) {
+            return null;
+        }
+        Range<Integer> best = null;
+        for (Range<Integer> r : ranges) {
+            if (r.getUpper() <= targetFps) {
+                if (best == null || r.getUpper() > best.getUpper()
+                        || (r.getUpper().equals(best.getUpper()) && r.getLower() > best.getLower())) {
+                    best = r;
+                }
+            }
+        }
+        return best;
+    }
+
     private static int[] resolveQualityProfile(Context context, CameraCharacteristics chars, String qualityOption) {
+        if ("1080p60".equals(qualityOption)) {
+            return new int[]{1920, 1080, 16, 92, 60};
+        }
         if ("1080p".equals(qualityOption)) {
-            return new int[]{1920, 1080, 33, 88};
+            return new int[]{1920, 1080, 33, 88, 30};
         }
         if ("720p".equals(qualityOption)) {
-            return new int[]{1280, 720, 33, 82};
+            return new int[]{1280, 720, 33, 82, 30};
         }
         if ("480p".equals(qualityOption)) {
-            return new int[]{640, 480, 50, 75};
+            return new int[]{640, 480, 50, 75, 20};
         }
         // "auto": adapt to device hardware capability
         ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
@@ -376,12 +416,15 @@ public class CameraStreamClient {
         Integer hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
         boolean isLegacy = hwLevel != null && hwLevel == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
         if (lowRam) {
-            return new int[]{640, 480, 50, 75};
+            return new int[]{640, 480, 50, 75, 20};
         }
         if (isLegacy) {
-            return new int[]{1280, 720, 50, 78};
+            return new int[]{1280, 720, 50, 78, 20};
         }
-        return new int[]{1920, 1080, 33, 88};
+        if (supportsFps(chars, 60)) {
+            return new int[]{1920, 1080, 16, 92, 60};
+        }
+        return new int[]{1920, 1080, 33, 88, 30};
     }
 
     private static Size chooseBestSize(CameraCharacteristics chars, int targetWidth, int targetHeight) {

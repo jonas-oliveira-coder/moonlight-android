@@ -56,12 +56,14 @@
 
     <string-array name="device_camera_quality_names">
         <item>@string/device_camera_quality_auto</item>
+        <item>@string/device_camera_quality_1080p60</item>
         <item>@string/device_camera_quality_1080p</item>
         <item>@string/device_camera_quality_720p</item>
         <item>@string/device_camera_quality_480p</item>
     </string-array>
     <string-array name="device_camera_quality_values" translatable="false">
         <item>auto</item>
+        <item>1080p60</item>
         <item>1080p</item>
         <item>720p</item>
         <item>480p</item>
