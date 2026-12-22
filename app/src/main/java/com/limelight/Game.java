@@ -1209,7 +1209,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (cameraStreamClient == null) {
                 cameraStreamClient = new CameraStreamClient();
             }
-            cameraStreamClient.start(Game.this, activeStreamHost, prefConfig.deviceCamera);
+            cameraStreamClient.start(Game.this, activeStreamHost, prefConfig.deviceCamera, prefConfig.deviceCameraQuality);
         }
     }
 
@@ -2764,7 +2764,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (cameraStreamClient == null) {
                 cameraStreamClient = new CameraStreamClient();
             }
-            cameraStreamClient.start(Game.this, activeStreamHost, prefConfig.deviceCamera);
+            cameraStreamClient.start(Game.this, activeStreamHost, prefConfig.deviceCamera, prefConfig.deviceCameraQuality);
         } else {
             requestPermissions(
                     new String[]{android.Manifest.permission.CAMERA},

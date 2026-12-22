@@ -221,6 +221,13 @@
             android:entries="@array/device_camera_names"
             android:entryValues="@array/device_camera_values"
             android:defaultValue="none" />
+        <ListPreference
+            android:key="list_device_camera_quality"
+            android:title="@string/title_list_device_camera_quality"
+            android:summary="@string/summary_list_device_camera_quality"
+            android:entries="@array/device_camera_quality_names"
+            android:entryValues="@array/device_camera_quality_values"
+            android:defaultValue="auto" />
         <CheckBoxPreference
             android:key="checkbox_background_connection"
             android:title="@string/title_checkbox_background_connection"

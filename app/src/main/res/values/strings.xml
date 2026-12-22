@@ -243,6 +243,12 @@
     <string name="device_camera_none">Disabled</string>
     <string name="device_camera_front">Front camera</string>
     <string name="device_camera_back">Back camera</string>
+    <string name="title_list_device_camera_quality">Camera quality</string>
+    <string name="summary_list_device_camera_quality">Auto adapts resolution and FPS for older or newer devices</string>
+    <string name="device_camera_quality_auto">Auto (Recommended)</string>
+    <string name="device_camera_quality_1080p">High (1080p 30 FPS)</string>
+    <string name="device_camera_quality_720p">Balanced (720p 30 FPS)</string>
+    <string name="device_camera_quality_480p">Compatibility (480p 20 FPS)</string>
     <string name="title_checkbox_background_connection">Keep connection in background</string>
     <string name="summary_checkbox_background_connection">Keep the stream connected (muted) when switching apps instead of disconnecting immediately</string>
     <string name="notif_stream_active_title">Stream active in background</string>

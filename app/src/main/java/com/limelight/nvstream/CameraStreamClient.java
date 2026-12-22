@@ -1,6 +1,7 @@
 package com.limelight.nvstream;
 
 import android.Manifest;
+import android.app.ActivityManager;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.ImageFormat;
@@ -41,8 +42,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class CameraStreamClient {
     private static final int CAMERA_PORT = 48017;
     private static final int FRAME_MAGIC = 0x4D43414D; // "MCAM"
-    private static final int TARGET_WIDTH = 1280;
-    private static final int TARGET_HEIGHT = 720;
 
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final LinkedBlockingQueue<byte[]> frameQueue = new LinkedBlockingQueue<>(2);
@@ -63,6 +62,10 @@ public class CameraStreamClient {
     }
 
     public void start(final Context context, final String host, final String facingOption) {
+        start(context, host, facingOption, "auto");
+    }
+
+    public void start(final Context context, final String host, final String facingOption, final String qualityOption) {
         if (context == null || host == null || host.isEmpty() || facingOption == null || "none".equals(facingOption)) {
             return;
         }
@@ -93,10 +96,10 @@ public class CameraStreamClient {
         }, "CameraStreamNet");
         networkThread.start();
 
-        openCamera(context, targetFacing);
+        openCamera(context, targetFacing, qualityOption != null ? qualityOption : "auto");
     }
 
-    private void openCamera(Context context, int targetFacing) {
+    private void openCamera(Context context, int targetFacing, String qualityOption) {
         CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
         if (manager == null) {
             stop();
@@ -128,7 +131,15 @@ public class CameraStreamClient {
             Integer actualFacing = chosenChars.get(CameraCharacteristics.LENS_FACING);
             isFrontCamera = actualFacing != null && actualFacing == CameraCharacteristics.LENS_FACING_FRONT;
 
-            Size chosenSize = chooseBestSize(chosenChars);
+            final int[] profile = resolveQualityProfile(context, chosenChars, qualityOption);
+            final int maxW = profile[0];
+            final int maxH = profile[1];
+            final long minFrameIntervalMs = profile[2];
+            final int jpegQuality = profile[3];
+
+            Size chosenSize = chooseBestSize(chosenChars, maxW, maxH);
+            LimeLog.info("CameraStreamClient: selected " + chosenSize.getWidth() + "x" + chosenSize.getHeight()
+                    + " (quality=" + jpegQuality + ", minInterval=" + minFrameIntervalMs + "ms)");
             imageReader = ImageReader.newInstance(chosenSize.getWidth(), chosenSize.getHeight(), ImageFormat.YUV_420_888, 2);
             imageReader.setOnImageAvailableListener(new ImageReader.OnImageAvailableListener() {
                 private long lastFrameMs = 0;
@@ -142,12 +153,12 @@ public class CameraStreamClient {
                             return;
                         }
                         long now = android.os.SystemClock.uptimeMillis();
-                        if (now - lastFrameMs < 50) { // ~20 fps cap
+                        if (now - lastFrameMs < minFrameIntervalMs) {
                             return;
                         }
                         lastFrameMs = now;
                         int rotDeg = computeRotationDegrees();
-                        byte[] jpeg = yuv420ToJpeg(image, 75, rotDeg);
+                        byte[] jpeg = yuv420ToJpeg(image, jpegQuality, rotDeg);
                         if (jpeg != null) {
                             while (!frameQueue.offer(jpeg)) {
                                 frameQueue.poll();
@@ -349,7 +360,31 @@ public class CameraStreamClient {
         return out.toByteArray();
     }
 
-    private static Size chooseBestSize(CameraCharacteristics chars) {
+    private static int[] resolveQualityProfile(Context context, CameraCharacteristics chars, String qualityOption) {
+        if ("1080p".equals(qualityOption)) {
+            return new int[]{1920, 1080, 33, 88};
+        }
+        if ("720p".equals(qualityOption)) {
+            return new int[]{1280, 720, 33, 82};
+        }
+        if ("480p".equals(qualityOption)) {
+            return new int[]{640, 480, 50, 75};
+        }
+        // "auto": adapt to device hardware capability
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        boolean lowRam = am != null && am.isLowRamDevice();
+        Integer hwLevel = chars.get(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL);
+        boolean isLegacy = hwLevel != null && hwLevel == CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL_LEGACY;
+        if (lowRam) {
+            return new int[]{640, 480, 50, 75};
+        }
+        if (isLegacy) {
+            return new int[]{1280, 720, 50, 78};
+        }
+        return new int[]{1920, 1080, 33, 88};
+    }
+
+    private static Size chooseBestSize(CameraCharacteristics chars, int targetWidth, int targetHeight) {
         StreamConfigurationMap map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
         if (map == null) {
             return new Size(640, 480);
@@ -359,18 +394,18 @@ public class CameraStreamClient {
             return new Size(640, 480);
         }
         Size best = null;
-        int bestScore = Integer.MAX_VALUE;
+        int bestArea = -1;
         for (Size s : sizes) {
-            if (s.getWidth() > TARGET_WIDTH || s.getHeight() > TARGET_HEIGHT) {
+            if (s.getWidth() > targetWidth || s.getHeight() > targetHeight) {
                 continue;
             }
-            int score = Math.abs(s.getWidth() - TARGET_WIDTH) + Math.abs(s.getHeight() - TARGET_HEIGHT);
-            if (best == null || score < bestScore) {
+            int area = s.getWidth() * s.getHeight();
+            if (area > bestArea) {
                 best = s;
-                bestScore = score;
+                bestArea = area;
             }
         }
-        return best != null ? best : sizes[0];
+        return best != null ? best : sizes[sizes.length - 1];
     }
 
     private void runNetworkLoop(String host) {
