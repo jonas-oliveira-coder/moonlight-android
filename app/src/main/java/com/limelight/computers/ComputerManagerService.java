@@ -17,6 +17,7 @@ import com.limelight.LimeLog;
 import com.limelight.binding.PlatformBinding;
 import com.limelight.discovery.DiscoveryService;
 import com.limelight.nvstream.NvConnection;
+import com.limelight.nvstream.NetworkClassifier;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.NvApp;
 import com.limelight.nvstream.http.NvHTTP;
@@ -133,6 +134,7 @@ public class ComputerManagerService extends Service {
             // due to detecting the PC via mDNS) without the saved external address. If we
             // write to the DB without doing this first, we can overwrite our existing data.
             if (existingComputer != null) {
+                NetworkClassifier.promoteLanOverTailscale(existingComputer, details);
                 existingComputer.update(details);
                 dbManager.updateComputer(existingComputer);
             }
@@ -464,6 +466,8 @@ public class ComputerManagerService extends Service {
             for (PollingTuple tuple : pollingTuples) {
                 // Check if this is the same computer
                 if (tuple.computer.uuid.equals(details.uuid)) {
+                    // Promote real LAN IP over Tailscale CGNAT IP when discovered via mDNS
+                    NetworkClassifier.promoteLanOverTailscale(tuple.computer, details);
                     // Update the saved computer with potentially new details
                     tuple.computer.update(details);
 

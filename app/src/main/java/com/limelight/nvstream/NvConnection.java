@@ -156,6 +156,12 @@ public class NvConnection {
                         return StreamConfiguration.STREAM_CFG_AUTO;
                     }
 
+                    // If the server is on Tailscale CGNAT (100.64.0.0/10), treat it as remote so packetSize
+                    // stays <= 1024 and avoids fragmentation over 1280-byte WireGuard/Tailscale MTUs.
+                    if (NetworkClassifier.isTailscaleCgnatAddress(serverAddress)) {
+                        return StreamConfiguration.STREAM_CFG_REMOTE;
+                    }
+
                     // If the address is in the NAT64 prefix, always treat it as remote
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         IpPrefix nat64Prefix = linkProperties.getNat64Prefix();

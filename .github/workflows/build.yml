@@ -55,31 +55,61 @@ jobs:
         if: (github.ref == 'refs/heads/master' || github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           APK_PATH=$(ls app/build/outputs/apk/nonRoot/debug/*.apk | head -n 1)
-          if gh release view latest -R "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload latest "$APK_PATH" --clobber -R "${{ github.repository }}"
+          SHORT_SHA=$(echo "$COMMIT_SHA" | cut -c1-8)
+          COMMIT_TITLE=$(git log -1 --pretty=%s 2>/dev/null || echo "Automated build")
+          BUILD_TS=$(date -u +"%Y-%m-%d %H:%M:%S UTC")
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            VERSION_TAG="$REF_NAME"
+          elif [ -n "$INPUT_VERSION" ]; then
+            VERSION_TAG="$INPUT_VERSION"
           else
-            gh release create latest "$APK_PATH" \
+            VERSION_TAG="v12.2.${RUN_NUMBER}"
+          fi
+
+          NOTES=$(cat <<EOF
+          Automated build from \`${REF_NAME}\` (\`${SHORT_SHA}\`)
+          - Commit: ${COMMIT_TITLE}
+          - Built at: ${BUILD_TS}
+          EOF
+          )
+
+          if gh release view "$VERSION_TAG" -R "$REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$VERSION_TAG" "$APK_PATH" --clobber -R "$REPOSITORY"
+            gh release edit "$VERSION_TAG" \
+              --latest \
+              --title "Moonlight Android ${VERSION_TAG}" \
+              --notes "$NOTES" \
+              -R "$REPOSITORY"
+          else
+            gh release create "$VERSION_TAG" "$APK_PATH" \
+              --latest \
+              --target "$COMMIT_SHA" \
+              --title "Moonlight Android ${VERSION_TAG}" \
+              --notes "$NOTES" \
+              -R "$REPOSITORY"
+          fi
+
+          if [ "$VERSION_TAG" != "latest" ] && gh release view latest -R "$REPOSITORY" >/dev/null 2>&1; then
+            gh release upload latest "$APK_PATH" --clobber -R "$REPOSITORY"
+            gh release edit latest \
+              --latest=false \
+              --target "$COMMIT_SHA" \
               --title "Moonlight Android (Custom Fork)" \
-              --notes "Automated build from ${{ github.ref_name }} (${{ github.sha }})" \
-              -R "${{ github.repository }}"
+              --notes "$NOTES" \
+              -R "$REPOSITORY" || true
           fi
 
-          EXTRA_TAG=""
-          if [ "${{ github.ref_type }}" = "tag" ]; then
-            EXTRA_TAG="${{ github.ref_name }}"
-          elif [ -n "${{ inputs.version }}" ]; then
-            EXTRA_TAG="${{ inputs.version }}"
-          fi
-
-          if [ -n "$EXTRA_TAG" ] && [ "$EXTRA_TAG" != "latest" ]; then
-            if gh release view "$EXTRA_TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
-              gh release upload "$EXTRA_TAG" "$APK_PATH" --clobber -R "${{ github.repository }}"
-            else
-              gh release create "$EXTRA_TAG" "$APK_PATH" \
-                --title "Moonlight Android ${EXTRA_TAG}" \
-                --notes "Release ${EXTRA_TAG} (${{ github.sha }})" \
-                -R "${{ github.repository }}"
-            fi
-          fi
+          OLD_TAGS=$(gh release list -R "$REPOSITORY" --limit 50 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | test("^v12\\.2\\.[0-9]+$"))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName')
+          for old_tag in $OLD_TAGS; do
+            gh release delete "$old_tag" -R "$REPOSITORY" --yes --cleanup-tag || true
+          done

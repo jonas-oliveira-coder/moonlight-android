@@ -16,7 +16,18 @@ public class StreamKeepAliveService extends Service {
     private static final int NOTIFICATION_ID = 48016;
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        promoteToForeground();
+    }
+
+    @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        promoteToForeground();
+        return START_NOT_STICKY;
+    }
+
+    private void promoteToForeground() {
         createNotificationChannel();
 
         Intent returnIntent = new Intent(this, Game.class);
@@ -49,8 +60,6 @@ public class StreamKeepAliveService extends Service {
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
-
-        return START_NOT_STICKY;
     }
 
     private void createNotificationChannel() {
