@@ -215,7 +215,7 @@ public class CameraStreamClient {
                     stop();
                 }
             }, cameraHandler);
-        } catch (CameraAccessException | SecurityException e) {
+        } catch (CameraAccessException | SecurityException | IllegalArgumentException | IllegalStateException e) {
             LimeLog.warning("CameraStreamClient: failed to open camera: " + e.getMessage());
             stop();
         }
@@ -491,33 +491,50 @@ public class CameraStreamClient {
             return;
         }
         frameQueue.clear();
-        closeSocket();
-        if (captureSession != null) {
-            try {
-                captureSession.close();
-            } catch (Exception ignored) {}
-            captureSession = null;
+        final Socket s = socket;
+        socket = null;
+        final CameraCaptureSession session = captureSession;
+        captureSession = null;
+        final CameraDevice device = cameraDevice;
+        cameraDevice = null;
+        final ImageReader reader = imageReader;
+        imageReader = null;
+        final Thread netThread = networkThread;
+        networkThread = null;
+        final HandlerThread camThread = cameraThread;
+        cameraThread = null;
+        cameraHandler = null;
+
+        if (netThread != null) {
+            netThread.interrupt();
         }
-        if (cameraDevice != null) {
-            try {
-                cameraDevice.close();
-            } catch (Exception ignored) {}
-            cameraDevice = null;
-        }
-        if (imageReader != null) {
-            try {
-                imageReader.close();
-            } catch (Exception ignored) {}
-            imageReader = null;
-        }
-        if (networkThread != null) {
-            networkThread.interrupt();
-            networkThread = null;
-        }
-        if (cameraThread != null) {
-            cameraThread.quitSafely();
-            cameraThread = null;
-            cameraHandler = null;
-        }
+
+        Thread stopThread = new Thread(() -> {
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (IOException ignored) {}
+            }
+            if (session != null) {
+                try {
+                    session.close();
+                } catch (Exception ignored) {}
+            }
+            if (device != null) {
+                try {
+                    device.close();
+                } catch (Exception ignored) {}
+            }
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Exception ignored) {}
+            }
+            if (camThread != null) {
+                camThread.quitSafely();
+            }
+        }, "CameraStreamStop");
+        stopThread.setDaemon(true);
+        stopThread.start();
     }
 }

@@ -134,7 +134,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         public void onReceive(Context context, Intent intent) {
             if (StreamKeepAliveService.ACTION_DISCONNECT.equals(intent.getAction())) {
                 backgroundedKeepAlive = false;
-                stopService(new Intent(Game.this, StreamKeepAliveService.class));
+                StreamKeepAliveService.stop(Game.this);
                 stopConnection();
                 finish();
             }
@@ -1133,7 +1133,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         try {
             unregisterReceiver(disconnectReceiver);
         } catch (IllegalArgumentException ignored) {}
-        stopService(new Intent(this, StreamKeepAliveService.class));
+        StreamKeepAliveService.stop(this);
 
         if (conn != null && (connected || connecting)) {
             stopConnection();
@@ -1233,7 +1233,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         super.onStart();
         if (backgroundedKeepAlive) {
             backgroundedKeepAlive = false;
-            stopService(new Intent(this, StreamKeepAliveService.class));
+            StreamKeepAliveService.stop(this);
             if (audioRenderer != null) {
                 audioRenderer.setMuted(false);
             }
@@ -1268,12 +1268,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 cameraStreamClient.stop();
                 cameraStreamClient = null;
             }
-            Intent keepAliveIntent = new Intent(this, StreamKeepAliveService.class);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(keepAliveIntent);
-            } else {
-                startService(keepAliveIntent);
-            }
+            StreamKeepAliveService.start(this);
             return;
         }
 
@@ -2417,6 +2412,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void stopConnection() {
+        backgroundedKeepAlive = false;
+        StreamKeepAliveService.stop(this);
+
         if (connecting || connected) {
             connecting = connected = false;
             updatePipAutoEnter();
@@ -2455,7 +2453,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 if (!displayedFailureDialog) {
                     displayedFailureDialog = true;
+                    boolean wasBackgrounded = backgroundedKeepAlive;
+                    backgroundedKeepAlive = false;
+                    StreamKeepAliveService.stop(Game.this);
                     LimeLog.severe(stage + " failed: " + errorCode);
+
+                    if (wasBackgrounded || isFinishing() || isDestroyed()) {
+                        finish();
+                        return;
+                    }
 
                     // If video initialization failed and the surface is still valid, display extra information for the user
                     if (stage.contains("video") && streamView.getHolder().getSurface().isValid()) {
@@ -2500,12 +2506,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 if (!displayedFailureDialog) {
                     displayedFailureDialog = true;
+                    boolean wasBackgrounded = backgroundedKeepAlive;
+                    backgroundedKeepAlive = false;
+                    StreamKeepAliveService.stop(Game.this);
                     LimeLog.severe("Connection terminated: " + errorCode);
                     stopConnection();
 
                     // Display the error dialog if it was an unexpected termination.
                     // Otherwise, just finish the activity immediately.
-                    if (errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION) {
+                    if (errorCode != MoonBridge.ML_ERROR_GRACEFUL_TERMINATION && !wasBackgrounded && !isFinishing() && !isDestroyed()) {
                         String message;
 
                         if (portTestResult != MoonBridge.ML_TEST_RESULT_INCONCLUSIVE && portTestResult != 0) {
@@ -2826,9 +2835,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         if (attemptedConnection) {
             if (prefConfig != null && prefConfig.backgroundConnection && !isFinishing() && (connected || connecting)) {
-                surfaceCreated = false;
-                decoderRenderer.detachSurface();
-                return;
+                if (decoderRenderer != null && decoderRenderer.detachSurface()) {
+                    surfaceCreated = false;
+                    return;
+                }
             }
 
             // Let the decoder know immediately that the surface is gone
@@ -2837,6 +2847,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (connected) {
                 stopConnection();
             }
+            StreamKeepAliveService.stop(this);
         }
     }
 

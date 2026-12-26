@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
@@ -15,16 +16,130 @@ public class StreamKeepAliveService extends Service {
     private static final String CHANNEL_ID = "moonlight_stream_keepalive";
     private static final int NOTIFICATION_ID = 48016;
 
+    /**
+     * Coordinates start/stop transitions so stopService() is never called before
+     * startForeground() has executed (which would trigger RemoteServiceException).
+     */
+    static final class LifecycleCoordinator {
+        private boolean startRequested = false;
+        private boolean foregrounded = false;
+        private boolean pendingStop = false;
+
+        synchronized void onStartRequested() {
+            startRequested = true;
+            pendingStop = false;
+        }
+
+        synchronized void onStartFailed() {
+            startRequested = false;
+            foregrounded = false;
+            pendingStop = false;
+        }
+
+        synchronized boolean onServiceForegrounded() {
+            foregrounded = true;
+            if (pendingStop) {
+                pendingStop = false;
+                startRequested = false;
+                return true;
+            }
+            return false;
+        }
+
+        synchronized boolean onStopRequested() {
+            if (!startRequested && !foregrounded) {
+                return false;
+            }
+            if (!foregrounded) {
+                pendingStop = true;
+                return false;
+            }
+            startRequested = false;
+            pendingStop = false;
+            return true;
+        }
+
+        synchronized void onServiceDestroyed() {
+            startRequested = false;
+            foregrounded = false;
+            pendingStop = false;
+        }
+    }
+
+    private static final LifecycleCoordinator coordinator = new LifecycleCoordinator();
+    private static volatile StreamKeepAliveService activeInstance;
+
+    public static void start(Context context) {
+        if (context == null) {
+            return;
+        }
+        coordinator.onStartRequested();
+        Intent keepAliveIntent = new Intent(context, StreamKeepAliveService.class);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(keepAliveIntent);
+            } else {
+                context.startService(keepAliveIntent);
+            }
+        } catch (IllegalStateException | SecurityException e) {
+            coordinator.onStartFailed();
+            LimeLog.warning("StreamKeepAliveService: failed to start foreground service: " + e.getMessage());
+        }
+    }
+
+    public static void stop(Context context) {
+        if (!coordinator.onStopRequested()) {
+            return;
+        }
+        StreamKeepAliveService instance = activeInstance;
+        if (instance != null) {
+            instance.stopForegroundAndSelf();
+        } else if (context != null) {
+            try {
+                context.stopService(new Intent(context, StreamKeepAliveService.class));
+            } catch (Exception ignored) {}
+        }
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
-        promoteToForeground();
+        activeInstance = this;
+        handleForegroundPromotion();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        promoteToForeground();
+        activeInstance = this;
+        handleForegroundPromotion();
         return START_NOT_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        coordinator.onServiceDestroyed();
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        super.onDestroy();
+    }
+
+    private void handleForegroundPromotion() {
+        try {
+            promoteToForeground();
+        } catch (Exception e) {
+            LimeLog.warning("StreamKeepAliveService: promoteToForeground failed: " + e.getMessage());
+        }
+        if (coordinator.onServiceForegrounded()) {
+            stopForegroundAndSelf();
+        }
+    }
+
+    private void stopForegroundAndSelf() {
+        try {
+            stopForeground(true);
+        } catch (Exception ignored) {}
+        stopSelf();
     }
 
     private void promoteToForeground() {

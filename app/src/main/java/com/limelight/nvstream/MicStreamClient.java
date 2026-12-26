@@ -53,30 +53,36 @@ public class MicStreamClient {
 
     public void stop() {
         running.set(false);
-        if (socket != null) {
-            try {
-                socket.close();
-            } catch (Exception ignored) {
-            }
+        final Socket s = socket;
+        socket = null;
+        final AudioRecord rec = audioRecord;
+        audioRecord = null;
+        final Thread worker = workerThread;
+        workerThread = null;
+        if (worker != null) {
+            worker.interrupt();
         }
-        if (audioRecord != null) {
-            try {
-                audioRecord.stop();
-            } catch (Exception ignored) {
+        Thread stopThread = new Thread(() -> {
+            if (s != null) {
+                try {
+                    s.close();
+                } catch (Exception ignored) {
+                }
             }
-            try {
-                audioRecord.release();
-            } catch (Exception ignored) {
+            if (rec != null) {
+                try {
+                    rec.stop();
+                } catch (Exception ignored) {
+                }
+                try {
+                    rec.release();
+                } catch (Exception ignored) {
+                }
             }
-        }
-        cleanupBluetoothRouting();
-        if (workerThread != null) {
-            try {
-                workerThread.join(500);
-            } catch (InterruptedException ignored) {
-                Thread.currentThread().interrupt();
-            }
-        }
+            cleanupBluetoothRouting();
+        }, "MicStreamStop");
+        stopThread.setDaemon(true);
+        stopThread.start();
     }
 
     private void setupBluetoothRouting(Context context) {
@@ -108,7 +114,7 @@ public class MicStreamClient {
         }
     }
 
-    private void cleanupBluetoothRouting() {
+    private synchronized void cleanupBluetoothRouting() {
         if (audioManager == null || !bluetoothScoActive) {
             return;
         }

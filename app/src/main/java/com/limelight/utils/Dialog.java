@@ -31,8 +31,10 @@ public class Dialog implements Runnable {
     {
         synchronized (rundownDialogs) {
             for (Dialog d : rundownDialogs) {
-                if (d.alert.isShowing()) {
-                    d.alert.dismiss();
+                if (d.alert != null && d.alert.isShowing()) {
+                    try {
+                        d.alert.dismiss();
+                    } catch (IllegalArgumentException ignored) {}
                 }
             }
 
@@ -60,7 +62,7 @@ public class Dialog implements Runnable {
     @Override
     public void run() {
         // If we're dying, don't bother creating a dialog
-        if (activity.isFinishing())
+        if (activity.isFinishing() || activity.isDestroyed())
             return;
 
         alert = new AlertDialog.Builder(activity).create();
@@ -106,7 +108,14 @@ public class Dialog implements Runnable {
 
         synchronized (rundownDialogs) {
             rundownDialogs.add(this);
+        }
+        try {
             alert.show();
+        } catch (android.view.WindowManager.BadTokenException e) {
+            synchronized (rundownDialogs) {
+                rundownDialogs.remove(this);
+            }
+            runOnDismiss.run();
         }
     }
 

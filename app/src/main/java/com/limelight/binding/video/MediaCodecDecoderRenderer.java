@@ -277,9 +277,12 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         this.renderTarget = renderTarget;
     }
 
-    public void detachSurface() {
+    public boolean detachSurface() {
         notifyVideoBackground();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && videoDecoder != null) {
+        if (videoDecoder == null) {
+            return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             try {
                 if (dummySurface == null) {
                     dummySurfaceTexture = new SurfaceTexture(0);
@@ -287,10 +290,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     dummySurface = new Surface(dummySurfaceTexture);
                 }
                 videoDecoder.setOutputSurface(dummySurface);
+                return true;
             } catch (Exception e) {
                 LimeLog.warning("Failed to detach decoder surface to dummy surface: " + e.getMessage());
+                return false;
             }
         }
+        return false;
     }
 
     public void reattachSurface(SurfaceHolder holder) {
@@ -302,6 +308,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                     videoDecoder.setOutputSurface(surface);
                 } catch (Exception e) {
                     LimeLog.warning("Failed to reattach decoder surface: " + e.getMessage());
+                    codecRecoveryType.set(CR_RECOVERY_TYPE_RESET);
                 }
             }
         }
@@ -1282,13 +1289,19 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     @Override
     public void cleanup() {
-        videoDecoder.release();
+        if (videoDecoder != null) {
+            videoDecoder.release();
+        }
         if (dummySurface != null) {
-            dummySurface.release();
+            try {
+                dummySurface.release();
+            } catch (Exception ignored) {}
             dummySurface = null;
         }
         if (dummySurfaceTexture != null) {
-            dummySurfaceTexture.release();
+            try {
+                dummySurfaceTexture.release();
+            } catch (Exception ignored) {}
             dummySurfaceTexture = null;
         }
     }
